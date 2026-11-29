@@ -30,6 +30,8 @@ source install/setup.bash
 
 ## Local Validation Loop (mirrors CI)
 
+本地增量反馈（#67）：在已加载 ROS 环境、上游依赖已构建的工作区，可用 `bash scripts/affected_gates.sh [base-ref]`（默认 `origin/main`），按 Git 变更与 colcon 实际包路径选择受影响包及反向依赖，执行 build、test 和 test-result。源码无法归属时非零退出；无源码变更的空跑不代表全量通过。`bash scripts/affected_gates_selftest.sh` 仅验证选包和失败传播，无需 ROS。`QUICK=1 bash scripts/drive_gates.sh` 与此增量入口用途不同；合入前仍须运行仓库全量门禁，不将增量入口接入 CI。
+
 `.github/workflows/ci.yml` gates every push with the scripts below. Run the same loop locally instead of waiting for CI:
 
 ```bash
