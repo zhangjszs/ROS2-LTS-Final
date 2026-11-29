@@ -78,6 +78,8 @@ jobs:
               print("观察项（转硬门禁前需连续绿）：" + ", ".join(
                   f"`{g['name']}`={g['status']}" for g in obs))
           PY
+          printf '\n### Gate timing budget (advisory)\n\n' >>"$GITHUB_STEP_SUMMARY"
+          python3 scripts/gate_budget_check.py >>"$GITHUB_STEP_SUMMARY" || echo 'WARN timing budget unavailable' >>"$GITHUB_STEP_SUMMARY"
 
       - name: Upload gate evidence
         if: always()
