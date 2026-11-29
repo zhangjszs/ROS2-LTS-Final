@@ -6,7 +6,7 @@
 > **数据口径**：
 > - 本地 = 开发机（24C/19G，ROS 2 **lyrical**，`/opt/ros/lyrical`），入口 `bash scripts/drive_gates.sh`；
 > - CI = GitHub Actions `ubuntu-24.04`（4 核，ROS 2 **jazzy**），工作流 `.github/workflows/ci.yml`（push/PR）与 `nightly.yml`（cron）；
-> - 两者跑**同一套** `scripts/drive_gates.sh` 门禁判据（ci.yml 为等价分步），逐门禁计时见 `build/drive_gates/last.json` 与 `history.jsonl`。
+> - 两者跑**同一套** `scripts/drive_gates.sh` 门禁判据（ci.yml 为等价分步），逐门禁计时见 `build/drive_gates/last.json`；旧版 `history.jsonl` 仅保存状态，#70 追加 `gate_seconds` 字段且保留原 `gates` 状态映射。
 >
 > **幂等规则**：本文件存在即视为基准已建立，后续会话只读它作对照基准，仅在「优化记录」表追加条目；
 > 重置基准的唯一方式是人工删除本文件。
@@ -379,3 +379,9 @@ colcon test --packages-select ${PKGS[*]} && colcon test-result --verbose
 
 *方法论备注：本地测量优先跑全量拿真实数据；本机当日 DDS 退化导致运行时门禁不可采信，
 故 DDS 门禁基线取"同机器健康日（10-08）+ CI Nightly（10-11）"双源交叉验证，局限性已在 2.3 注明。*
+
+### #70 时长监控使用说明
+
+`python3 scripts/gate_budget_check.py` 读取当前 `last.json` 与最近 10 次先前运行的 `history.jsonl`，仅以同名门禁 PASS 的耗时为基线（至少 3 个样本）；超过中位数 1.5 倍打印 WARN，不改变硬门禁判定。当前样本不计入自己的基线，旧格式无耗时的行不补造数据。可用 `--last` / `--history` 指向离线证据文件。请按相同机器、ROS 版本与运行模式积累或合并历史，不把不同环境的时间直接作为性能回归结论。
+
+本地 `drive_gates.sh` 结束时打印告警，Nightly step summary 也展示诊断。GitHub 临时 runner 每次启动没有先前本地历史，若未另行汇总同环境历史制品则会如实显示样本不足；本 PR 不自动下载跨运行 artifact，不新增权限或缓存依赖。历史 1337s 事故仅用于合成回归，不伪称已恢复旧原始历史。自测：`cd scripts && python3 -m unittest -v test_gate_budget_check`。
