@@ -81,7 +81,7 @@ jobs:
 
       - name: Upload gate evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           # 名字带 run 序号：把各次 nightly 的 history.jsonl 并起来就能数"连续几晚绿"
           name: drive-gates-${{ github.run_number }}
