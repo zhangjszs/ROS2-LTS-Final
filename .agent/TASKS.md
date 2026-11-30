@@ -1,4 +1,4 @@
-# TASKS.md — Issue 本地镜像（权威：GitHub Issue；本文件由 Planner 每轮整体重写）
+# TASKS.md — Issue 本地镜像（权威：GitHub Issue；本文件由 Planner 在任务状态发生实质变化时整体重写，触发情形见 `.agent/README.md`）
 
 > 维护者：Planning Agent｜最后更新：2026-10-28（`plan-20261028`：验收 #96/#69 关闭、#101 部分通过 reopen、#92 挂载条件重述）
 > 规则：本文件为只读镜像，Executor 改状态时先改 Issue 再同步对应行；冲突以 Issue 为准。
