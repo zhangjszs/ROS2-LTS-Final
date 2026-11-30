@@ -20,7 +20,7 @@ jobs:
       CI_IGNORE_PKGS: hello_world huat_launch
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install build tools (ccache, mold, clang-format, cppcheck, libgtest-dev)
         run: |
