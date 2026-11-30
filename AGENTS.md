@@ -43,6 +43,14 @@ Full project context (architecture, data flow, package roles) lives in **[CLAUDE
 
 - Only entry: `bash scripts/tuning_driver.sh` (precheck: `python3 scripts/tuning_precheck.py selftest`); declaration: `config/mpc_tuning_declaration.json`. Never loosen criteria after seeing results — new rounds need a re-declared round + pre-registration (`docs/MPC_TUNING_FREEZE.md`).
 
+## Commit, push and collaboration cadence
+
+- Make each commit a coherent, independently reviewable logical change; normally include its regression tests. Do not split by file/line count or mix unrelated work.
+- Complete the applicable existing build/test/lint gates and self-review before a consolidated push. Push earlier only for required remote validation, blockers or handoff, and record why. Never bypass validation to reduce CI runs.
+- Prefer one issue per independent PR; consolidate related corrections from a review round into the existing PR.
+- Comment on claims, material decisions, blockers, delivery evidence (SHA, PR, tests and remaining risks), and consolidated acceptance only. Preserve required project state, handoff, negative-test and safety evidence; avoid redundant progress comments.
+- Prefer squash merge only under existing project policy and authorization; preserve independently useful audit, rollback or release history. Do not merge, close issues or rewrite shared branches without authorization. ROS safety and verification take precedence over noise reduction.
+
 ## Issues
 
 - Tracker: `zhangjszs/ROS2-LTS-Final` via `gh`. Agent-ready label is `ready-for-agent`; human work is `ready-for-human` (map in `docs/agents/triage-labels.md`).
