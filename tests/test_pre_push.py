@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-HOOK = Path(__file__).with_name('pre-push').resolve()
+HOOK = Path(__file__).resolve().parents[1] / 'scripts' / 'git-hooks' / 'pre-push'
 
 
 class PrePushTest(unittest.TestCase):
