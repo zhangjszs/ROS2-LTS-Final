@@ -31,6 +31,20 @@ export PATH="$tmp/bin:$PATH"
 : > "$CALLS"
 bash scripts/affected_gates.sh
 [[ ! -s "$CALLS" ]]
+# 隐藏索引标记会让 Git diff 漏掉真实修改，必须明确拒绝增量判断。
+for flag in assume-unchanged skip-worktree; do
+    git update-index "--$flag" src/control/pure_pursuit/code.cpp
+    printf 'hidden\n' > src/control/pure_pursuit/code.cpp
+    : > "$CALLS"
+    if bash scripts/affected_gates.sh; then
+        echo "hidden source change ($flag) was silently ignored" >&2; exit 1
+    else
+        [[ $? == 2 ]]
+    fi
+    [[ ! -s "$CALLS" ]]
+    git update-index "--no-$flag" src/control/pure_pursuit/code.cpp
+    printf 'initial\n' > src/control/pure_pursuit/code.cpp
+done
 # 嵌套路径必须选择包名而非 control；build/test 使用相同反向依赖选择。
 printf 'change\n' >> src/control/pure_pursuit/code.cpp
 bash scripts/affected_gates.sh

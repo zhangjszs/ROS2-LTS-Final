@@ -13,6 +13,16 @@ anchor=$(git merge-base "$base" HEAD)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# Git 索引标记可隐藏实际源码修改；此时不能可靠计算增量包集合。
+git ls-files -v -z -- src > "$tmp/index"
+while IFS= read -r -d '' entry; do
+    case "$entry" in
+        [a-zS]\ *)
+            echo "源码索引存在 assume-unchanged 或 skip-worktree: ${entry:2}; 请解除标记后重试" >&2
+            exit 2 ;;
+    esac
+done < "$tmp/index"
+
 # 保留 NUL 分隔，包含分支提交、暂存、工作区和未跟踪源码。
 # 不把 git 失败误判成空变更；重命名按删除+新增处理。
 git diff --no-renames --name-only -z "$anchor" HEAD -- src > "$tmp/changed"
