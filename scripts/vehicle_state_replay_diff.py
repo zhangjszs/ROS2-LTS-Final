@@ -30,10 +30,18 @@ def reject_constant(token):
     raise ValueError(f"invalid JSON constant {token}")
 
 
+def finite_json_float(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"nonfinite JSON number {token}")
+    return value
+
+
 def load_document(path, schema):
     raw = path.read_bytes()
     try:
-        document = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+        document = json.loads(raw, object_pairs_hook=unique_object,
+                              parse_constant=reject_constant, parse_float=finite_json_float)
     except ValueError as exc:
         raise ValueError(f"{path}: {exc}") from exc
     if not isinstance(document, dict) or document.get("schema") != schema:

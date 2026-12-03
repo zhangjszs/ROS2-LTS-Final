@@ -117,6 +117,28 @@ class VehicleStateReplayDiffTest(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
                 self.assertIn(message, result.stderr)
 
+    def test_rejects_overflow_in_frozen_input_before_comparison(self):
+        original = self.case.read_text(encoding="utf-8")
+        states = {0: None, 1: ORIGIN, 2: WEST}
+        for token in ("1e999", "-1e999"):
+            with self.subTest(token=token):
+                self.case.write_text(original.replace('"warmup_steps": 1',
+                                                      '"warmup_steps": 1, "nested": [' + token + ']'),
+                                     encoding="utf-8")
+                result = self.run_cli(self.trace("ros1", states), self.trace("ros2", states))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("nonfinite JSON number", result.stderr)
+
+    def test_rejects_overflow_in_trace_metadata(self):
+        states = {0: None, 1: ORIGIN, 2: WEST}
+        left = self.trace("ros1", states, metadata={"rate": "OVERFLOW"})
+        left.write_text(left.read_text(encoding="utf-8").replace('"OVERFLOW"', '1e999'), encoding="utf-8")
+        result = self.run_cli(left, self.trace("ros2", states))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("nonfinite JSON number", result.stderr)
+
     def test_adapter_provenance_is_required_and_cannot_be_mixed_with_synthetic_data(self):
         states = {0: None, 1: ORIGIN, 2: WEST}
         provenance = {
