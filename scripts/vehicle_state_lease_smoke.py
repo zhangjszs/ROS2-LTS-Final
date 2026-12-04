@@ -238,17 +238,26 @@ class Harness(Node):
         self.sink_seen = len(rows)
         self.sink_rows = rows
 
-    def arbiter_writers(self):
-        writers = {}
+    def arbiter_writers(self, retired=None):
+        active, discovered_retired = {}, {}
         for topic in ("/vehicle_command", "/system/state"):
             endpoints = self.get_publishers_info_by_topic(topic)
-            if len(endpoints) != 1 or endpoints[0].node_name != "command_arbiter_node":
+            candidates = set()
+            for endpoint in endpoints:
+                gid = bytes(endpoint.endpoint_gid)
+                if endpoint.node_name != "command_arbiter_node" or not any(gid):
+                    return None
+                value = gid.hex()
+                # SIGKILL does not dispose DDS participants. Discovery may
+                # retain the proven previous writer after its process exited.
+                if retired is not None and value == retired[topic]:
+                    discovered_retired[topic] = value
+                else:
+                    candidates.add(value)
+            if len(candidates) != 1:
                 return None
-            gid = bytes(endpoints[0].endpoint_gid)
-            if not any(gid):
-                return None
-            writers[topic] = gid.hex()
-        return writers
+            active[topic] = next(iter(candidates))
+        return active, discovered_retired
 
     def start(self, name):
         exe = {"monitor": "safety_monitor", "arbiter": "command_arbiter_node",
@@ -428,8 +437,9 @@ def run(h):
         h.start("sink")
         h.drive()
         h.wait(lambda: h.arbiter_writers() is not None)
-        old = h.arbiter_writers()
-        assert old is not None
+        old_mapping = h.arbiter_writers()
+        assert old_mapping is not None
+        old, _ = old_mapping
         h.record("arbiter_writers_old", writers=old, pid=h.processes["arbiter"].pid)
 
         def consumed(writers, after_ns=0):
@@ -446,16 +456,13 @@ def run(h):
         spawned_ns = h.start("arbiter")
         spawn_index = len(h.timeline) - 1
 
-        def only_replacement():
-            maybe = h.arbiter_writers()
-            return maybe is not None and all(maybe[topic] != old[topic] for topic in old)
-
-        h.wait(only_replacement)
-        new = h.arbiter_writers()
-        assert new is not None and all(new[topic] != old[topic] for topic in old)
+        h.wait(lambda: h.arbiter_writers(retired=old) is not None)
+        new_mapping = h.arbiter_writers(retired=old)
+        assert new_mapping is not None
+        new, discovered_retired = new_mapping
         h.wait(lambda: both_topics(consumed(new, spawned_ns)))
-        h.record("arbiter_writers_ready", writers=new, pid=h.processes["arbiter"].pid,
-                 wall_ns=time.time_ns())
+        h.record("arbiter_writers_ready", writers=new, discovered_retired_writers=discovered_retired,
+                 pid=h.processes["arbiter"].pid, wall_ns=time.time_ns())
         h.pump(0.4)
         assert h.state.task_state == HuatSystemState.TASK_IDLE
         assert not h.state.can_drive and h.command.pedal_ratio == 0 and h.command.brake_force > 0
