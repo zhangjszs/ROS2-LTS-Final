@@ -147,6 +147,8 @@ if [ "${QUICK:-0}" != 1 ]; then
     # 这证明计圈真的在工作（不是“到点就 finish”）；负样本选圈数臂而非事件禁用臂，
     # 与 accel 门禁的证伪维度互补。
     run_gate skidpad-finish 1 bash -c 'bash scripts/skidpad_finish_smoke.sh build/skidpad_finish positive && ! REQUIRED_LAPS=3 bash scripts/skidpad_finish_smoke.sh build/skidpad_finish negative'
+    # #92：真值完赛 (#91) 不变；另用在线感知→规划链检查带符号绕角与断链。
+    run_gate skidpad-closed-loop 1 bash scripts/skidpad_closed_loop_gate.sh build/skidpad_closed_loop
 fi
 
 elapsed=$(( $(date +%s) - t0 ))
