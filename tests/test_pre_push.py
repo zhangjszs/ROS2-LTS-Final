@@ -108,7 +108,7 @@ class PrePushTest(unittest.TestCase):
 
 
 class LocalDriveGateTest(unittest.TestCase):
-    def test_vehicle_state_lease_failure_is_hard(self):
+    def test_vehicle_state_lease_and_online_skidpad_failures_are_hard(self):
         # Exercise the actual gate orchestrator, not the ROS nodes; all children are stubs.
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -139,18 +139,22 @@ class LocalDriveGateTest(unittest.TestCase):
                        IGNORE_PKGS='hello_world huat_launch')
             for key in ('ROS_HOME', 'TMPDIR', 'BASH_ENV', 'ENABLE_FINISH_EVENT', 'REQUIRED_LAPS'):
                 env.pop(key, None)
-            for lease_rc, expected, status in ((0, 0, 'PASS'), (7, 1, 'FAIL')):
-                with self.subTest(lease_rc=lease_rc):
+            for lease_rc, skidpad_rc, expected in ((0, 0, 0), (7, 0, 1), (0, 9, 1)):
+                with self.subTest(lease_rc=lease_rc, skidpad_rc=skidpad_rc):
                     (scripts / 'vehicle_state_lease_smoke.sh').write_text(f'exit {lease_rc}\n')
+                    (scripts / 'skidpad_closed_loop_gate.sh').write_text(f'exit {skidpad_rc}\n')
                     result = subprocess.run(['bash', str(scripts / 'drive_gates.sh')], cwd=root, env=env,
                                             capture_output=True, text=True, timeout=30)
                     self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                     ledger = json.loads((root / 'build/drive_gates/last.json').read_text())
                     self.assertEqual(ledger['hard_fail'], expected)
-                    gate = next(g for g in ledger['gates'] if g['name'] == 'vehicle-state-lease')
-                    self.assertEqual((gate['hard'], gate['status'], gate['rc']), (1, status, lease_rc))
+                    gate_rcs = {'vehicle-state-lease': lease_rc, 'skidpad-closed-loop': skidpad_rc}
+                    for name, rc in gate_rcs.items():
+                        gate = next(g for g in ledger['gates'] if g['name'] == name)
+                        self.assertEqual((gate['hard'], gate['status'], gate['rc']),
+                                         (1, 'FAIL' if rc else 'PASS', rc))
                     self.assertTrue(all(g['status'] == 'PASS' for g in ledger['gates']
-                                        if g['name'] != 'vehicle-state-lease'), result.stdout)
+                                        if g['name'] not in gate_rcs), result.stdout)
 
 
 if __name__ == '__main__':

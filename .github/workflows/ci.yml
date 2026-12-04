@@ -176,6 +176,14 @@ jobs:
             echo "FAIL: REQUIRED_LAPS=3 负样本应非 0 退出（计圈判据未真正证伪）"; exit 1
           fi
 
+      # #92: online planner data plane, using the same wrapper as drive_gates.
+      - name: Skidpad online data plane (#92, positive + planner-disabled negative)
+        timeout-minutes: 8
+        run: |
+          source "/opt/ros/${ROS_DISTRO}/setup.bash"
+          source install/setup.bash
+          bash scripts/skidpad_closed_loop_gate.sh build/skidpad_closed_loop_ci
+
       - name: Upload benchmark results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -189,6 +197,9 @@ jobs:
             build/vehicle_state_lease/*.json
             build/vehicle_state_lease_red_green/**/*.json
             build/vehicle_state_lease_red_green/**/*.log
+            build/skidpad_closed_loop_ci/**/*.json
+            build/skidpad_closed_loop_ci/**/exit-code.txt
+            build/skidpad_closed_loop_ci/*.console.log
           if-no-files-found: ignore
           retention-days: 14
 
