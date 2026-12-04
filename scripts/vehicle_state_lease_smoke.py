@@ -41,7 +41,8 @@ class Harness(Node):
         self.processes = {}
         self.logs = []
         self.sink_log = None
-        self.sink_seen = 0
+        self.sink_offset = 0
+        self.last_sink_graph = None
         self.sink_rows = []
         self.stop = self.state = self.command = None
         self.monitor_inputs = None
@@ -229,37 +230,47 @@ class Harness(Node):
                   and self.state.can_drive)
 
     def sink_poll(self):
-        # Ignore ROS's own text diagnostics and any unfinished final line; the
-        # sink writes each consumed record, flushes it and never publishes.
-        complete = self.sink_log.read_text().rpartition("\n")[0]
-        rows = [json.loads(line) for line in complete.splitlines() if line.startswith("{")]
-        for row in rows[self.sink_seen:]:
-            self.record("simulated_sink_consumed", **row)
-        self.sink_seen = len(rows)
-        self.sink_rows = rows
+        # A failed graph predicate must not hide on-wire evidence. Read only
+        # complete flushed lines; both CI entry points collect timeline.json.
+        with self.sink_log.open("rb") as f:
+            f.seek(self.sink_offset)
+            complete, sep, _ = f.read().rpartition(b"\n")
+        if not sep:
+            return
+        for line in complete.splitlines():
+            if line.startswith(b"{"):
+                row = json.loads(line)
+                self.record("simulated_sink_consumed", **row)
+                self.sink_rows.append(row)
+        self.sink_offset += len(complete) + len(sep)
 
-    def arbiter_writers(self, retired=None):
-        active, discovered_retired = {}, {}
+    def arbiter_writers(self, active_name="command_arbiter_node", retired=None):
+        active, discovered_retired, graph = {}, {}, {}
+        self.sink_poll()
         for topic in ("/vehicle_command", "/system/state"):
             endpoints = self.get_publishers_info_by_topic(topic)
+            graph[topic] = [{"name": e.node_name, "namespace": e.node_namespace,
+                             "gid": bytes(e.endpoint_gid).hex()} for e in endpoints]
+        if graph != self.last_sink_graph:
+            self.record("arbiter_graph_snapshot", active_name=active_name, topics=graph)
+            self.last_sink_graph = graph
+        for topic, endpoints in graph.items():
             candidates = set()
             for endpoint in endpoints:
-                gid = bytes(endpoint.endpoint_gid)
-                if endpoint.node_name != "command_arbiter_node" or not any(gid):
-                    return None
-                value = gid.hex()
-                # SIGKILL does not dispose DDS participants. Discovery may
-                # retain the proven previous writer after its process exited.
-                if retired is not None and value == retired[topic]:
-                    discovered_retired[topic] = value
+                name, gid = endpoint["name"], endpoint["gid"]
+                assert gid and int(gid, 16) != 0 and endpoint["namespace"] == "/", endpoint
+                if retired is not None and gid == retired[topic]:
+                    assert name == "command_arbiter_node", endpoint
+                    discovered_retired[topic] = gid
                 else:
-                    candidates.add(value)
+                    assert name == active_name, f"unexpected publisher on {topic}: {endpoint}"
+                    candidates.add(gid)
             if len(candidates) != 1:
                 return None
             active[topic] = next(iter(candidates))
         return active, discovered_retired
 
-    def start(self, name):
+    def start(self, name, test_node_name=None):
         exe = {"monitor": "safety_monitor", "arbiter": "command_arbiter_node",
                "sink": "lease_test_simulated_sink"}[name]
         path = Path(get_package_prefix("safety_monitor")) / "lib/safety_monitor" / exe
@@ -270,6 +281,9 @@ class Harness(Node):
                      "-p", "reset_stop_topic:=/system/reset_stop"]
         elif name == "arbiter":
             args += ["-p", "task.autostart:=false"]
+        if test_node_name is not None:
+            assert name == "arbiter"
+            args += ["-r", f"__node:={test_node_name}"]
         log_path = OUT / f"{name}_{len(self.logs)}.log"
         if name == "sink":
             self.sink_log = log_path
@@ -277,7 +291,8 @@ class Harness(Node):
         self.logs.append(log)
         self.processes[name] = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         now_ns = time.time_ns()
-        self.record("process_start", name=name, pid=self.processes[name].pid, wall_ns=now_ns)
+        self.record("process_start", name=name, pid=self.processes[name].pid,
+                    wall_ns=now_ns, test_node_name=test_node_name)
         return now_ns
 
     def kill(self, name):
@@ -285,7 +300,7 @@ class Harness(Node):
         os.killpg(p.pid, signal.SIGKILL)
         p.wait(timeout=3)
         now_ns = time.time_ns()
-        self.record("process_kill", name=name, pid=p.pid, wall_ns=now_ns)
+        self.record("process_kill", name=name, pid=p.pid, wall_ns=now_ns, returncode=p.returncode)
         return now_ns
 
     def case(self, name, action):
@@ -310,6 +325,8 @@ class Harness(Node):
             self.cases.append({"case": name, "status": "FAIL", "reason": str(exc), "timeline_start": start})
             raise
         finally:
+            if self.sink_log is not None and self.sink_log.is_file():
+                self.sink_poll()
             self.save()
 
     def save(self, status="RUNNING", reason=None):
@@ -450,19 +467,29 @@ def run(h):
         def both_topics(rows):
             return {r["topic"] for r in rows} == set(old)
 
-        h.wait(lambda: both_topics(consumed(old)))
+        def driven_baseline():
+            rows = consumed(old)
+            return any(r.get("pedal", 0) > 0 for r in rows) and any(r.get("can_drive") for r in rows)
+
+        h.wait(driven_baseline)
         stopped_ns = h.kill("arbiter")
         h.command = h.state = None
-        spawned_ns = h.start("arbiter")
+        # Distinct test-only ROS node identity disambiguates the killed DDS
+        # participant in discovery. No topic/parameter/production name changes.
+        replacement_name = "lease_test_replacement_arbiter"
+        spawned_ns = h.start("arbiter", test_node_name=replacement_name)
         spawn_index = len(h.timeline) - 1
 
-        h.wait(lambda: h.arbiter_writers(retired=old) is not None)
-        new_mapping = h.arbiter_writers(retired=old)
+        def replacement_writers():
+            return h.arbiter_writers(active_name=replacement_name, retired=old)
+
+        h.wait(lambda: replacement_writers() is not None)
+        new_mapping = replacement_writers()
         assert new_mapping is not None
         new, discovered_retired = new_mapping
         h.wait(lambda: both_topics(consumed(new, spawned_ns)))
         h.record("arbiter_writers_ready", writers=new, discovered_retired_writers=discovered_retired,
-                 pid=h.processes["arbiter"].pid, wall_ns=time.time_ns())
+                 pid=h.processes["arbiter"].pid, node_name=replacement_name, wall_ns=time.time_ns())
         h.pump(0.4)
         assert h.state.task_state == HuatSystemState.TASK_IDLE
         assert not h.state.can_drive and h.command.pedal_ratio == 0 and h.command.brake_force > 0
@@ -475,6 +502,7 @@ def run(h):
         h.wait(h.braked)
         h.event_until("reset", h.ready)
 
+        h.kill("sink")
         h.sink_poll()
         late = []
         pre_start = []
@@ -515,7 +543,7 @@ def run(h):
                  old_harness_copies=old_harness_copies,
                  replacement_pre_start_frames=len(pre_start), old_process_exited_ns=stopped_ns,
                  replacement_spawned_ns=spawned_ns, replacement_explicit_start_ns=fresh_start_ns)
-        h.kill("sink")
+        h.sink_log = None
     h.case("arbiter_restart_no_permission", arbiter_restart)
 
     def monitor_restart():
