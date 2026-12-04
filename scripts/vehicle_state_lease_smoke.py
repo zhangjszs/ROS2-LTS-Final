@@ -43,6 +43,7 @@ class Harness(Node):
         self.sink_log = None
         self.sink_offset = 0
         self.last_sink_graph = None
+        self.pending_replacement_gids = {}
         self.sink_rows = []
         self.stop = self.state = self.command = None
         self.monitor_inputs = None
@@ -254,21 +255,37 @@ class Harness(Node):
         if graph != self.last_sink_graph:
             self.record("arbiter_graph_snapshot", active_name=active_name, topics=graph)
             self.last_sink_graph = graph
+        graph_ready = True
         for topic, endpoints in graph.items():
             candidates = set()
+            pending = self.pending_replacement_gids.setdefault(topic, set())
+            unresolved_now = False
             for endpoint in endpoints:
                 name, gid = endpoint["name"], endpoint["gid"]
-                assert gid and int(gid, 16) != 0 and endpoint["namespace"] == "/", endpoint
+                assert gid and int(gid, 16) != 0, endpoint
+                if (retired is not None and name == "_NODE_NAME_UNKNOWN_"
+                        and endpoint["namespace"] == "_NODE_NAMESPACE_UNKNOWN_"
+                        and gid != retired[topic]):
+                    # Fast DDS may advertise the new endpoint before its ROS
+                    # name metadata. It is not ready until this same GID is named.
+                    pending.add(gid)
+                    unresolved_now = True
+                    continue
+                assert endpoint["namespace"] == "/", endpoint
                 if retired is not None and gid == retired[topic]:
                     assert name == "command_arbiter_node", endpoint
                     discovered_retired[topic] = gid
                 else:
                     assert name == active_name, f"unexpected publisher on {topic}: {endpoint}"
                     candidates.add(gid)
-            if len(candidates) != 1:
-                return None
-            active[topic] = next(iter(candidates))
-        return active, discovered_retired
+            if retired is not None:
+                assert len(pending | candidates) <= 1, f"unexpected replacement writer GID(s) on {topic}"
+            if unresolved_now or len(candidates) != 1:
+                graph_ready = False
+            else:
+                assert pending <= candidates, f"unresolved previous candidate on {topic}"
+                active[topic] = next(iter(candidates))
+        return (active, discovered_retired) if graph_ready else None
 
     def start(self, name, test_node_name=None):
         exe = {"monitor": "safety_monitor", "arbiter": "command_arbiter_node",
