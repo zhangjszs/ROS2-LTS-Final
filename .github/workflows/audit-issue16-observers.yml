@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      OBSERVER_SHA: a215c50f80eab976375eee9f4be5ede5891406c3
+      OBSERVER_SHA: e4c51026d988e36bb5f5f86d22b30af0b815daa8
       ROS_DISTRO: jazzy
       ROS_LOCALHOST_ONLY: "1"
     steps:

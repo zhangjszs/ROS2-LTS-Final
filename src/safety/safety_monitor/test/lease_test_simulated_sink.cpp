@@ -6,6 +6,7 @@
 #include <iostream>
 #include <memory>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp/timer.hpp>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -73,19 +74,20 @@ int main(int argc, char** argv) {
                       << ",\"can_drive\":" << (msg.can_drive ? "true" : "false");
             metadata(info);
         });
+    std::string previous_graph;
     rclcpp::TimerBase::SharedPtr graph_timer;
     const auto* diagnostics = std::getenv("LEASE_GRAPH_DIAGNOSTICS");
     if (diagnostics != nullptr && std::string_view(diagnostics) == "1") {
-        graph_timer = node->create_wall_timer(std::chrono::milliseconds(100), [source = node.get(),
-                                                                               previous = std::string{}]() mutable {
+        const rclcpp::VoidCallbackType observe = [source = node.get(), &previous_graph]() {
             const auto snapshot = graph_snapshot(*source);
-            if (snapshot != previous) {
-                previous = snapshot;
+            if (snapshot != previous_graph) {
+                previous_graph = snapshot;
                 std::cout << "{\"kind\":\"graph\",\"observer_wall_ns\":"
                           << rclcpp::Clock(RCL_SYSTEM_TIME).now().nanoseconds() << ",\"topics\":" << snapshot << "}\n"
                           << std::flush;
             }
-        });
+        };
+        graph_timer = node->create_wall_timer(std::chrono::milliseconds(100), observe);
     }
     rclcpp::spin(node);
     rclcpp::shutdown();
