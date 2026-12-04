@@ -90,6 +90,8 @@ integration gates (closed-loop / closed-loop-fault / fault-injection) are hard g
 
 A fast commit-time gate (clang-format on staged C++ files only) ships in `scripts/git-hooks/pre-commit`. Install per clone: `cp scripts/git-hooks/pre-commit .git/hooks/ && chmod +x .git/hooks/pre-commit`.
 
+#126 第一阶段提供可安装的本地 pre-push：[安装、负例、回滚与 CI 覆盖边界](docs/LOCAL_PUSH_GATES.md)。全量本地门禁包含 #107 当前实现的 GREEN 运行时验证；历史 RED→GREEN 会临时替换源码，必须在隔离 Jazzy 工作区运行，不能直接挂入普通本机 hook。API/Bot/网页合并不执行本地 hook，现有云端硬门禁保持不变。
+
 ## Launch Commands
 
 ```bash
