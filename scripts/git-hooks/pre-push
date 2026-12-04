@@ -37,8 +37,10 @@ check_clean_checkout
 for tool in colcon ros2 clang-format cppcheck; do
     command -v "$tool" >/dev/null || { echo "pre-push: missing $tool; source the supported ROS environment and install build tools." >&2; exit 1; }
 done
-# Never inherit the quick/skip modes for this required local gate.
-QUICK=0 SKIP_BUILD=0 ALLOW_MISSING_TOOLS=0 bash scripts/drive_gates.sh
+# Never inherit skip modes, custom package exclusions or foreign colcon defaults.
+QUICK=0 SKIP_BUILD=0 ALLOW_MISSING_TOOLS=0 SKIP_SOURCE_WS=0 \
+    IGNORE_PKGS='hello_world huat_launch' COLCON_DEFAULTS_FILE="$root/colcon_defaults.yaml" \
+    bash scripts/drive_gates.sh
 if [[ $(git rev-parse HEAD) != "$head" ]] || ! check_clean_checkout; then
     echo 'pre-push: HEAD or working tree changed during validation; retry with a clean checkout.' >&2
     exit 1

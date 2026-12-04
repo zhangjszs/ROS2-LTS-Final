@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise pre-push in isolated Git repos with a mocked full gate (no ROS)."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -25,7 +26,8 @@ class PrePushTest(unittest.TestCase):
             stub = self.bin / tool
             stub.write_text('#!/bin/sh\nexit 0\n')
             stub.chmod(0o755)
-        self.env = dict(os.environ, PATH=str(self.bin), QUICK='1', SKIP_BUILD='1', ALLOW_MISSING_TOOLS='1')
+        self.env = dict(os.environ, PATH=str(self.bin), QUICK='1', SKIP_BUILD='1', ALLOW_MISSING_TOOLS='1',
+                        SKIP_SOURCE_WS='1', IGNORE_PKGS='safety_monitor', COLCON_DEFAULTS_FILE='/tmp/foreign.yaml')
         for key in tuple(self.env):
             if key.startswith('GIT_') or key == 'BASH_ENV':
                 self.env.pop(key)
@@ -59,6 +61,11 @@ class PrePushTest(unittest.TestCase):
         self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
 
     def test_clean_and_forced_full_mode(self):
+        self.check_rc(0)
+
+    def test_no_inherited_exclusions_or_overlay_skip(self):
+        self.commit_gate('test "$SKIP_SOURCE_WS" = 0 && test "$IGNORE_PKGS" = "hello_world huat_launch" && '
+                         'test "$COLCON_DEFAULTS_FILE" = "$PWD/colcon_defaults.yaml" || exit 8\n')
         self.check_rc(0)
 
     def test_dirty(self):
@@ -98,6 +105,45 @@ class PrePushTest(unittest.TestCase):
     def test_missing_tool(self):
         (self.bin / 'colcon').unlink()
         self.check_rc(1)
+
+
+class LocalDriveGateTest(unittest.TestCase):
+    def test_vehicle_state_lease_failure_is_hard(self):
+        # Exercise the actual gate orchestrator, not the ROS nodes; all children are stubs.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            (root / 'tests').mkdir()
+            shutil.copyfile(HOOK.parents[1] / 'drive_gates.sh', scripts / 'drive_gates.sh')
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            for name in ('ros2', 'colcon', 'sleep'):
+                path = bin_dir / name
+                path.write_text('#!/bin/sh\nexit 0\n')
+                path.chmod(0o755)
+            for name in ('lint_cpp', 'lint_shell', 'check_cpp20', 'core_standalone_check',
+                         'benchmark_regression', 'headless_smoke', 'qos_contract_check',
+                         'closed_loop_sim_smoke', 'closed_loop_fault_smoke', 'fault_injection_smoke',
+                         'mpc_reject_smoke'):
+                (scripts / (name + '.sh')).write_text('exit 0\n')
+            (scripts / 'tuning_precheck.py').write_text('raise SystemExit(0)\n')
+            (scripts / 'gate_budget_check.py').write_text('raise SystemExit(0)\n')
+            (scripts / 'acceleration_finish_smoke.sh').write_text('test "${ENABLE_FINISH_EVENT:-1}" = 1\n')
+            (scripts / 'skidpad_finish_smoke.sh').write_text('test "${REQUIRED_LAPS:-2}" = 2\n')
+            (scripts / 'vehicle_state_lease_smoke.sh').write_text('exit 7\n')
+            env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
+                       QUICK='0', SKIP_BUILD='0', SKIP_SOURCE_WS='0', ALLOW_MISSING_TOOLS='0',
+                       IGNORE_PKGS='hello_world huat_launch')
+            for key in ('ROS_HOME', 'TMPDIR', 'BASH_ENV', 'ENABLE_FINISH_EVENT', 'REQUIRED_LAPS'):
+                env.pop(key, None)
+            result = subprocess.run(['bash', str(scripts / 'drive_gates.sh')], cwd=root, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            ledger = json.loads((root / 'build/drive_gates/last.json').read_text())
+            self.assertEqual(ledger['hard_fail'], 1)
+            gate = next(g for g in ledger['gates'] if g['name'] == 'vehicle-state-lease')
+            self.assertEqual((gate['hard'], gate['status'], gate['rc']), (1, 'FAIL', 7))
 
 
 if __name__ == '__main__':

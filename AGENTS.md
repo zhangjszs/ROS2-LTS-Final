@@ -38,6 +38,7 @@ Full project context (architecture, data flow, package roles) lives in **[CLAUDE
 - Target-based only: `common_msgs::common_msgs`, `rclcpp::rclcpp`. Forbidden: `${rclcpp_LIBRARIES}`, `${pkg}_INCLUDE_DIRS`, recompiling business `.cpp` sources inside tests (link the lib).
 - `.clang-format`: Google base, 4-space, 120 cols. When touching code, prefer `<numbers>`, designated initializers, `std::format`/`span`/`ranges`, `<=>`, `std::jthread` over legacy equivalents.
 - Fast format gate for staged files: `cp scripts/git-hooks/pre-commit .git/hooks/ && chmod +x .git/hooks/pre-commit`.
+- Optional-to-install local pre-push candidate (#126): follow [local gate installation and rollback](docs/LOCAL_PUSH_GATES.md). It runs full `drive_gates.sh` and current #107 lease GREEN without changing source. CI topology remains unchanged: isolated Jazzy #107 RED→GREEN and exact-SHA cloud evidence remain required for safety and pushes that do not execute the hook. Do not remove cloud hard gates on the strength of the local hook alone.
 
 ## Tuning (frozen protocol)
 
