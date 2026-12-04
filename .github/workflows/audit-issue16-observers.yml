@@ -1,0 +1,79 @@
+name: "ROS2 #16 one-off passive DDS graph diagnosis (do not merge)"
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  passive-observers:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'audit/issue16-dds-graph-diagnostics' && github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      OBSERVER_SHA: 5e20190d4a46033dc7fb43d52db2edc85507525d
+      ROS_DISTRO: jazzy
+      ROS_LOCALHOST_ONLY: "1"
+    steps:
+      - name: Pin isolated diagnostic source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.OBSERVER_SHA }}
+          persist-credentials: false
+      - name: Prepare build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache mold
+      - name: Prepare ROS 2 Jazzy
+        uses: ros-tooling/setup-ros@2d60e14bc521d89ecbf9b5a9703159fdae7b993e
+        with:
+          required-ros-distributions: jazzy
+      - name: Install workspace dependencies and compile
+        run: |
+          test "$(git rev-parse HEAD)" = "$OBSERVER_SHA"
+          source /opt/ros/jazzy/setup.bash
+          sudo rosdep init 2>/dev/null || true
+          rosdep update
+          rosdep install --from-paths src --ignore-src -r -y
+          colcon build --symlink-install --packages-ignore hello_world huat_launch --cmake-args \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DCMAKE_LINKER_TYPE=MOLD \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DBUILD_TESTING=ON
+      - name: Record both original entry-point outcomes independently
+        timeout-minutes: 12
+        env:
+          LEASE_GRAPH_DIAGNOSTICS: "1"
+        run: |
+          set -eo pipefail
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          p=0
+          s=0
+          out=build/issue16-observers
+          mkdir -p "$out"
+          {
+            echo "source_sha=$(git rev-parse HEAD)"
+            echo "source_tree=$(git rev-parse HEAD^{tree})"
+            echo "accepted_identity_window_s=3.0"
+            echo "post_failure_sampling_s=2.0"
+            uname -a
+            dpkg-query -W ros-jazzy-rclpy ros-jazzy-rmw-fastrtps-cpp || true
+          } > "$out/source.txt"
+          LEASE_TEST_DOMAIN_ID=173 bash scripts/vehicle_state_lease_red_green.sh "$out/primary" \
+            >"$out/primary.console.log" 2>&1 || p=$?
+          LEASE_TEST_DOMAIN_ID=174 bash scripts/fault_injection_smoke.sh "$out/secondary" \
+            >"$out/secondary.console.log" 2>&1 || s=$?
+          printf '{"primary_rc":%d,"secondary_rc":%d}\n' "$p" "$s" > "$out/entries.json"
+          (cd "$out"; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum) > "$out/SHA256SUMS"
+          tail -n 10 "$out/primary.console.log"
+          tail -n 10 "$out/secondary.console.log"
+          test "$p" -eq 0 && test "$s" -eq 0
+      - name: Archive raw graph, command and state observations including failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: issue16-dds-observer-diagnostics
+          path: build/issue16-observers/
+          if-no-files-found: warn
+          retention-days: 14
