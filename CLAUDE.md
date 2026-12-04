@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. It holds architecture and domain context; the agent engineering contract (collaboration, integration, build, validation) is **[AGENTS.md](AGENTS.md)**.
 
 ## Project Overview
 
@@ -15,9 +15,10 @@ colcon build --symlink-install
 # Build a single package
 colcon build --packages-select <package_name>
 
-# Build with tests enabled (tests are OFF by default)
-colcon build --cmake-args -DBUILD_TESTING=ON
-colcon test
+# Build with tests enabled (tests are OFF by default; CLI --cmake-args REPLACES the
+# defaults list — repeat mold/ccache flags, see AGENTS.md Build)
+colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DCMAKE_LINKER_TYPE=MOLD -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DBUILD_TESTING=ON
+colcon test --packages-ignore hello_world huat_launch && colcon test-result --verbose
 
 # Check ccache hit rate
 ccache -s
@@ -36,10 +37,10 @@ source install/setup.bash
 bash scripts/lint_cpp.sh              # clang-format + cppcheck, no build — seconds; run after every edit batch
 bash scripts/lint_shell.sh [--strict]  # #41: bash -n over scripts/*.sh + git hooks (shellcheck advisory)
 bash scripts/check_cpp20.sh           # lint + full build with -DBUILD_TESTING=ON
-colcon test && colcon test-result     # enforce gtest results after build
+colcon test --packages-ignore hello_world huat_launch && colcon test-result --verbose     # enforce gtest results after build
 bash scripts/core_standalone_check.sh  # #22/#40: pure-std 单测脱 ROS 跑在 ASan+UBSan 下（含覆盖审计）
 
-source /opt/ros/jazzy/setup.bash && source install/setup.bash   # runtime checks need both
+source /opt/ros/<distro>/setup.bash && source install/setup.bash   # runtime checks need both; local distro = lyrical, CI = Jazzy
 bash scripts/headless_smoke.sh        # #13: nodes actually register on graph (no GUI/hardware)
 bash scripts/qos_contract_check.sh    # #14: live pub/sub endpoints + QoS on stop/state topics
 bash scripts/benchmark_regression.sh  # #17: offline deterministic core + injected fault negatives + track-source/baseline drift
@@ -197,4 +198,4 @@ Issues 以 GitHub Issues 形式跟踪(`zhangjszs/ROS2-LTS-Final`,经 `gh` CLI)�
 
 ### Domain docs
 
-单上下文布局:根目录 `CONTEXT.md` + `docs/adr/`。见 `docs/agents/domain.md`。
+单上下文，暂无根级 `CONTEXT.md` 与 `docs/adr/`（相关技能在缺失时静默跳过）。领域权威：`docs/README.md` 索引、`docs/INTERFACE_CONTRACT.md`、`docs/CORE_ROS_BOUNDARY_ADR.md`（已采纳 ADR 直接放 `docs/` 顶层）、`.agent/DECISIONS.md` 决策台账。见 `docs/agents/domain.md`。

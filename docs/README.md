@@ -27,5 +27,6 @@
 
 ## 相关入口
 
+- Agent 工程契约：仓库根 `AGENTS.md`（协作 / 集成 / 构建 / 验证规范）；跨会话状态文件分工与历史契约引用映射：`.agent/README.md`。
 - 决策台账：`.agent/DECISIONS.md`（长期决策 D-001 起，含 pending 项）。
 - 项目总览与本地验证回路：仓库根 `README.md` 与 `CLAUDE.md`。
