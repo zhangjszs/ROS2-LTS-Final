@@ -63,13 +63,16 @@ jobs:
             dpkg-query -W ros-jazzy-rclpy ros-jazzy-rmw-fastrtps-cpp || true
           } > evidence-101/source.txt
           run_audit() {
-            local name="$1" domain="$2" rc=0
+            local name="$1" domain="$2" rc=0 console
+            console="evidence-101/.console-${name}.log"
             shift 2
             mkdir -p "evidence-101/$name"
             env -u BUDGET_SEC -u LATERAL_MAX -u TARGET_ANGLE_RAD -u MAX_V -u TRACK_ID -u TRACKS_DIR \
               -u LOBEPRIOR -u ENABLE_PLANNER ROS_DOMAIN_ID="$domain" "$@" timeout --signal=TERM --kill-after=5 110 \
               bash scripts/skidpad_closed_loop_smoke.sh "evidence-101/$name" \
-              > "evidence-101/$name/console.log" 2>&1 || rc=$?
+              > "$console" 2>&1 || rc=$?
+            # The pinned gate clears *.log in its case directory on startup.
+            mv "$console" "evidence-101/$name/console.log"
             printf '%d\n' "$rc" > "evidence-101/$name/exit-code.txt"
             echo "$name rc=$rc"
           }
