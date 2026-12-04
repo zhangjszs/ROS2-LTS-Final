@@ -155,3 +155,54 @@ ROS 2 消息头取节点发布时刻，ROS 1 INS 桥同样使用发布时刻。�
 | `1` | 至少一侧有超差字段、提前发布或未按预期发布。逐步报告同时保留采集缺口 |
 | `2` | 无法读入或校验格式、场景哈希、坐标系、采集来源等信息。错误写到 stderr |
 | `3` | 缺失采集或有无法关联的额外步，当前没有已确认的参考值冲突 |
+
+
+### 5.1 两侧原始 bag 导出候选（实际 ROS 运行仍待验）
+
+2026-12-04 源码复核：ROS1 基线 `b67b3dfacdc65a539fe51f127c19d5e02b70beea` 的
+[INS bridge](https://github.com/zhangjszs/ROS1-LTS-Final/blob/b67b3dfacdc65a539fe51f127c19d5e02b70beea/src/vehicle_interface_ros/scripts/ins_bridge.py)
+仅发布 `sensors/ins` 的 `autodrive_msgs/HUAT_InsP2`；最终车辆状态由
+[LocationNode](https://github.com/zhangjszs/ROS1-LTS-Final/blob/b67b3dfacdc65a539fe51f127c19d5e02b70beea/src/localization_ros/src/location.cpp)
+或 [StateEstimatorNode](https://github.com/zhangjszs/ROS1-LTS-Final/blob/b67b3dfacdc65a539fe51f127c19d5e02b70beea/src/localization_ros/src/state_estimator_node.cpp)
+发布。不能拿桥接输出冒充车辆状态，也不能把 ESKF 的输入 header 转发当作硬件测量戳。
+[Mapper](https://github.com/zhangjszs/ROS1-LTS-Final/blob/b67b3dfacdc65a539fe51f127c19d5e02b70beea/src/localization_core/src/location_mapper.cpp)
+的 V 实际为三维速度模，非零 Vd 时不能与 ROS2 水平速度直接比较；
+[ESKF](https://github.com/zhangjszs/ROS1-LTS-Final/blob/b67b3dfacdc65a539fe51f127c19d5e02b70beea/src/localization_core/src/imu_state_estimator.cpp)
+的 V 是平面速度模。两个 ROS1 后端和 ROS2 INS 均采用初始航向旋转；导出逆旋转实际输出，不从输入重算被测结果。
+
+在**隔离软件环境**中选定一个后端、单一状态发布源，冻结同一场景/原点、有效参数、初始化方位角、输入顺序和步进协议。
+以下是采集入口示例，必须在真实 Noetic/Jazzy 工作区运行并保存实际命令与日志，不是本轮运行记录：
+
+```bash
+# Noetic（实际 ROS1 消息类型已构建）
+rosbag record -O ros1-capture.bag /sensors/ins /localization/car_state
+# Jazzy（另一个环境）
+ros2 bag record -o ros2-capture /INS/ASENSING_INS /localization/vehicle_state
+```
+
+采集端另行提供每步时间窗 JSON：时间窗是各自 bag **记录时钟**的半开区间
+[start_ns, end_ns)，不得从设备或发布 header 时间强行推导。字段如下：
+
+- `case_sha256`：实际冻结 case 文件哈希；`backend`：`ros1-mapper`、`ros1-eskf` 或 `ros2-ins`。
+- `input_topic`、`state_topic`：实际记录的两个话题；`frame_id`：实际且已确认的状态坐标系。
+- `standard_azimuth_deg`：来自实际初始化证据；ROS1 首帧、ROS2 锁定的 circular mean 不得混用。
+- `source_revision`：实际被测源码完整 SHA；`command`、`environment`：实际采集命令与环境。
+- `alignment_evidence`：输入步驱动日志/记录器就绪与覆盖证据的索引；`windows`：
+  每个冻结 expected step 对应 `step`、`start_ns`、`end_ns`、`capture_complete`。
+  只有已证明输入和输出记录器持续就绪才可以置 true；不能证明时置 false，禁止手填 true 冒充观察静默。
+
+```bash
+# 两条命令分别在各自 ROS 环境执行；有效配置快照与窗口证据不得共用假数据
+python3 scripts/vehicle_state_replay_capture.py case.json ros1-capture.bag ros1-windows.json ros1-config.yaml > ros1.json
+python3 scripts/vehicle_state_replay_capture.py case.json ros2-capture ros2-windows.json ros2-config.yaml > ros2.json
+python3 scripts/vehicle_state_replay_diff.py case.json --ros1 ros1.json --ros2 ros2.json > replay-report.json
+```
+
+导出器在读取实际 bag 后记录所有 bag 文件、配置、窗口与 case 的哈希；不接受重叠窗口或窗外输入/输出。
+每步要求一条已记录输入、最多一条状态；重复输出、缺记录、无法确认覆盖、坐标系错误及 mapper 非零 Vd
+保留为证据缺口而非挑选看似正确的一条结果。只有经过外部采集覆盖确认的一条输入、零状态记录才表示观察静默。
+导出 rc=0 表示窗口覆盖完整而非迁移正确；rc=2 为证据/格式/读取错误；rc=3 有缺口。
+真正的比对验收仍取决于独立参考比较器。窗口生成与采集覆盖证明需实际 replay driver 和 Noetic/Jazzy 复验，
+本候选不宣称实现了在线驱动或完整 #24 整栈矩阵。
+
+隔离测试：`python3 -m unittest discover -s tests -p 'test_vehicle_state_replay_*.py' -v`。
