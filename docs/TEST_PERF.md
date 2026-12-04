@@ -384,4 +384,6 @@ colcon test --packages-select ${PKGS[*]} && colcon test-result --verbose
 
 `python3 scripts/gate_budget_check.py` 读取当前 `last.json` 与最近 10 次先前运行的 `history.jsonl`，仅以同名门禁 PASS 的耗时为基线（至少 3 个样本）；超过中位数 1.5 倍打印 WARN，不改变硬门禁判定。当前样本不计入自己的基线，旧格式无耗时的行不补造数据。可用 `--last` / `--history` 指向离线证据文件。请按相同机器、ROS 版本与运行模式积累或合并历史，不把不同环境的时间直接作为性能回归结论。
 
-本地 `drive_gates.sh` 结束时打印告警，Nightly step summary 也展示诊断。GitHub 临时 runner 每次启动没有先前本地历史，若未另行汇总同环境历史制品则会如实显示样本不足；本 PR 不自动下载跨运行 artifact，不新增权限或缓存依赖。历史 1337s 事故仅用于合成回归，不伪称已恢复旧原始历史。自测：`cd scripts && python3 -m unittest -v test_gate_budget_check`。
+本地 `drive_gates.sh` 结束时打印告警，Nightly step summary 也展示诊断。Nightly 在全量门禁结束后通过只读 Actions 权限查找同分支此前最近 10 个已完成的 Nightly 运行，从独立 `gate-timing-<run_id>` artifact 读取每轮 `last.json` 与 runner 上下文；仅接纳相同 ROS 版本、runner OS/架构/镜像版本、CPU 数与全量模式的样本，缺失/不兼容样本显示告警或样本不足。独立 `timing-history.jsonl` 仅用于 step summary，不回填连续绿证据 `history.jsonl`。首批至少需三个兼容健康样本；没有可比历史时不制造基线。历史 1337s 事故仅用于合成回归，不伪称已恢复旧原始历史。自测：`cd scripts && python3 -m unittest -v test_gate_budget_check`。
+
+跨运行收集器自测：`cd scripts && python3 -m unittest -v test_nightly_timing_history`（模拟 GitHub API/artifact，仅验证筛选及证据分离，真实 Nightly 待运行）。
