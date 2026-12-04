@@ -11,6 +11,10 @@ on:
     - cron: '0 18 * * *'   # 18:00 UTC ≈ 北京时间次日 02:00
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   drive-gates:
     runs-on: ubuntu-24.04
@@ -22,7 +26,9 @@ jobs:
       CI_IGNORE_PKGS: hello_world huat_launch
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install build tools (ccache, mold, clang-format, cppcheck, libgtest-dev)
         run: |
@@ -30,12 +36,12 @@ jobs:
           sudo apt-get install -y ccache mold clang-format cppcheck shellcheck libgtest-dev
 
       - name: Prepare ROS 2 ${{ env.ROS_DISTRO }}
-        uses: ros-tooling/setup-ros@v0.7
+        uses: ros-tooling/setup-ros@2d60e14bc521d89ecbf9b5a9703159fdae7b993e # v0.7
         with:
           required-ros-distributions: ${{ env.ROS_DISTRO }}
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-${{ runner.os }}-${{ env.ROS_DISTRO }}-${{ hashFiles('colcon_defaults.yaml', 'src/**/CMakeLists.txt') }}
@@ -54,6 +60,14 @@ jobs:
       - name: Drive all gates (scripts/drive_gates.sh)
         timeout-minutes: 50
         run: bash scripts/drive_gates.sh
+
+      - name: Collect prior Nightly timing evidence (advisory)
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/nightly_timing_history.py
 
       - name: Summarize gate results
         if: always()
@@ -79,9 +93,25 @@ jobs:
                   f"`{g['name']}`={g['status']}" for g in obs))
           PY
 
+          printf '\n### Gate timing budget (advisory)\n\n' >>"$GITHUB_STEP_SUMMARY"
+          python3 scripts/gate_budget_check.py --history build/drive_gates/timing-history.jsonl >>"$GITHUB_STEP_SUMMARY" || echo 'WARN timing budget unavailable' >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Upload single-run timing sample
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gate-timing-${{ github.run_id }}
+          path: |
+            build/drive_gates/last.json
+            build/drive_gates/timing-context.json
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true
+
       - name: Upload gate evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           # 名字带 run 序号：把各次 nightly 的 history.jsonl 并起来就能数"连续几晚绿"
           name: drive-gates-${{ github.run_number }}
