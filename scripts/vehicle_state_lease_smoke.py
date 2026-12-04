@@ -514,7 +514,8 @@ def run(h):
                 deadline = time.monotonic() + 2.0
                 try:
                     while time.monotonic() < deadline:
-                        h.pump(0.05)
+                        # Do not spin the harness timer: it publishes simulated inputs.
+                        time.sleep(0.05)
                         h.sink_poll()
                         topics = {}
                         for topic in old:
