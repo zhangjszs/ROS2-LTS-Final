@@ -1,0 +1,126 @@
+name: "ROS2 #101 one-off isolated evidence (do not merge)"
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  skidpad-audit:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'audit/issue101-jazzy-evidence' && github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ROS_DISTRO: jazzy
+      AUDIT_SHA: 2407c9528ea08849b5c3578e37eb60545c2a210d
+      ROS_LOCALHOST_ONLY: "1"
+      FASTDDS_BUILTIN_TRANSPORTS: SHM
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - name: Pin exact evidence source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.AUDIT_SHA }}
+          persist-credentials: false
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache mold
+      - name: Prepare ROS 2 Jazzy
+        uses: ros-tooling/setup-ros@2d60e14bc521d89ecbf9b5a9703159fdae7b993e
+        with:
+          required-ros-distributions: jazzy
+      - name: Install workspace dependencies
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          sudo rosdep init 2>/dev/null || true
+          rosdep update
+          rosdep install --from-paths src --ignore-src -r -y
+      - name: Build exact source in software-only runner
+        run: |
+          test "$(git rev-parse HEAD)" = "$AUDIT_SHA"
+          source /opt/ros/jazzy/setup.bash
+          colcon build --symlink-install --packages-ignore hello_world huat_launch --cmake-args \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DCMAKE_LINKER_TYPE=MOLD \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DBUILD_TESTING=ON
+      - name: Preserve all twelve serial JSON and result codes
+        timeout-minutes: 24
+        run: |
+          set -eo pipefail
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          set -u
+          mkdir -p evidence-101
+          {
+            echo "source_sha=$(git rev-parse HEAD)"
+            echo "source_tree=$(git rev-parse HEAD^{tree})"
+            echo "script_sha=$(git hash-object scripts/skidpad_closed_loop_smoke.sh)"
+            echo "runner=$RUNNER_OS/$RUNNER_ARCH"
+            echo "ros_distro=$ROS_DISTRO"
+            uname -a
+            dpkg-query -W ros-jazzy-rclpy ros-jazzy-rmw-fastrtps-cpp || true
+          } > evidence-101/source.txt
+          run_audit() {
+            local name="$1" domain="$2" rc=0
+            shift 2
+            mkdir -p "evidence-101/$name"
+            env -u BUDGET_SEC -u LATERAL_MAX -u TARGET_ANGLE_RAD -u MAX_V -u TRACK_ID -u TRACKS_DIR \
+              -u LOBEPRIOR -u ENABLE_PLANNER ROS_DOMAIN_ID="$domain" "$@" timeout --signal=TERM --kill-after=5 110 \
+              bash scripts/skidpad_closed_loop_smoke.sh "evidence-101/$name" \
+              > "evidence-101/$name/console.log" 2>&1 || rc=$?
+            printf '%d\n' "$rc" > "evidence-101/$name/exit-code.txt"
+            echo "$name rc=$rc"
+          }
+          for i in $(seq 1 10); do
+            run_audit "positive-$i" "$((140+i))"
+          done
+          run_audit "wrong-lobe" 151 LOBEPRIOR=right
+          run_audit "planner-disabled" 152 ENABLE_PLANNER=0
+          (
+            cd evidence-101
+            find . -type f -print0 | sort -z | xargs -0 sha256sum
+          ) > evidence-101.SHA256SUMS
+          mv evidence-101.SHA256SUMS evidence-101/SHA256SUMS
+          python3 - <<'PY'
+          import json, math
+          from pathlib import Path
+          out = Path("evidence-101")
+          verdict = {}
+          for name in [*(f"positive-{i}" for i in range(1, 11)), "wrong-lobe", "planner-disabled"]:
+              d = out / name
+              try:
+                  rc = int((d / "exit-code.txt").read_text())
+                  raw = json.loads((d / "skidpad_closed_loop_report.json").read_text())
+                  log = (d / "console.log").read_text()
+                  common = raw["schema"] == "fsac.skidpad_closed_loop_smoke/v1" and raw["budget_s"] == 60
+                  if name.startswith("positive-"):
+                      ok = (rc == 0 and raw["enable_planner"] and raw["pathlimits_finite"]
+                            and raw["pathlimits_rate_hz"] >= 1 and raw["non_empty_path_msgs"] > 0
+                            and raw["cum_right_angle_signed_rad"] >= 2 * math.pi
+                            and raw["lateral_max_allowed"] == 1.0 and raw["max_lateral_dev_m"] <= 1.0
+                            and raw["cmd_bad_frame"] == raw["cmd_bad_checksum"] == 0 and raw["v_final"] >= 0.1
+                            and any(n.split(":", 1)[0] == "skidpad_planner" for n in raw["nodes"]))
+                  elif name == "wrong-lobe":
+                      ok = (rc == 1 and raw["enable_planner"] and raw["raw_path_msgs"] > 0
+                            and raw["cum_right_angle_signed_rad"] < 2 * math.pi
+                            and "车辆推进不足：带符号绕角" in log)
+                  else:
+                      ok = (rc == 1 and not raw["enable_planner"] and raw["raw_path_msgs"] == 0
+                            and "负样本验证通过：无 skidpad_planner" in log)
+                  verdict[name] = {"pass": bool(common and ok), "exit_code": rc, "raw": raw}
+              except (OSError, ValueError, KeyError, TypeError) as exc:
+                  verdict[name] = {"pass": False, "error": str(exc)}
+          (out / "verification.json").write_text(json.dumps(verdict, indent=2, ensure_ascii=False) + "\n")
+          print(json.dumps(verdict, indent=2, ensure_ascii=False))
+          raise SystemExit(not all(v["pass"] for v in verdict.values()))
+          PY
+      - name: Archive original per-run evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: issue101-jazzy-fixed-sha-audit
+          path: evidence-101/
+          if-no-files-found: warn
+          retention-days: 14
