@@ -1,0 +1,190 @@
+name: "ROS2 #16 one-off controlled DDS graph heartbeat A/B (do not merge)"
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  passive-observers:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'audit/issue16-dds-graph-diagnostics' && github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      OBSERVER_SHA: e4c51026d988e36bb5f5f86d22b30af0b815daa8
+      ROS_DISTRO: jazzy
+      ROS_LOCALHOST_ONLY: "1"
+    steps:
+      - name: Pin isolated diagnostic source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.OBSERVER_SHA }}
+          persist-credentials: false
+      - name: Prepare build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache mold
+      - name: Prepare ROS 2 Jazzy
+        uses: ros-tooling/setup-ros@2d60e14bc521d89ecbf9b5a9703159fdae7b993e
+        with:
+          required-ros-distributions: jazzy
+      - name: Install workspace dependencies and compile
+        run: |
+          test "$(git rev-parse HEAD)" = "$OBSERVER_SHA"
+          source /opt/ros/jazzy/setup.bash
+          sudo rosdep init 2>/dev/null || true
+          rosdep update
+          rosdep install --from-paths src --ignore-src -r -y
+          colcon build --symlink-install --packages-ignore hello_world huat_launch --cmake-args \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DCMAKE_LINKER_TYPE=MOLD \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DBUILD_TESTING=ON
+      - name: Compare ABBA graph heartbeat only; preserve both original outcomes
+        timeout-minutes: 50
+        env:
+          LEASE_GRAPH_DIAGNOSTICS: "1"
+        run: |
+          set -eo pipefail
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          test "$(git rev-parse HEAD)" = "$OBSERVER_SHA"
+          out=build/issue16-observers
+          mkdir -p "$out"
+          scratch=$(mktemp -d "$RUNNER_TEMP/issue16-abba.XXXXXX")
+          trap 'rm -rf "$scratch"' EXIT
+          profile="$scratch/discovery-only.xml"
+          {
+            echo "source_sha=$(git rev-parse HEAD)"
+            echo "source_tree=$(git rev-parse HEAD^{tree})"
+            echo "accepted_identity_window_s=3.0"
+            echo "ABBA=A(no XML),B(named internal graph writer heartbeat only),B,A"
+            uname -a
+            dpkg-query -W ros-jazzy-rclpy ros-jazzy-fastrtps ros-jazzy-rmw-fastrtps-cpp
+          } > "$out/source.txt"
+          if test -e DEFAULT_FASTRTPS_PROFILES.xml || test -e DEFAULT_FASTDDS_PROFILES.xml; then
+            echo '{"classification":"environment_unverified","reason":"implicit profile in working directory"}' > "$out/experiment.json"
+            exit 1
+          fi
+          cat > "$profile" <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+            <publisher profile_name="ros_discovery_info" is_default_profile="false">
+              <times><heartbeatPeriod><sec>0</sec><nanosec>250000000</nanosec></heartbeatPeriod></times>
+            </publisher>
+          </profiles>
+          XML
+          cp "$profile" "$out/discovery-only.xml"
+          python3 - "$profile" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          ns = "{http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles}"
+          def only(node, tag):
+              assert len(node) == 1 and node[0].tag == ns + tag
+              return node[0]
+          assert root.tag == ns + "profiles" and not root.attrib
+          writer = only(root, "publisher")
+          assert writer.attrib == {"profile_name": "ros_discovery_info", "is_default_profile": "false"}
+          times = only(writer, "times")
+          heartbeat = only(times, "heartbeatPeriod")
+          assert not times.attrib and not heartbeat.attrib
+          assert [(part.tag, part.text) for part in heartbeat] == [
+              (ns + "sec", "0"), (ns + "nanosec", "250000000")]
+          PY
+          # Use the actual factory env loader and the profile lookup underneath
+          # PublisherImpl::get_datawriter_qos_from_profile. No participant/writer.
+          cat > "$scratch/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.16)
+          project(issue16_profile_probe CXX)
+          find_package(fastrtps REQUIRED)
+          add_executable(profile_probe probe.cpp)
+          target_compile_features(profile_probe PRIVATE cxx_std_17)
+          target_link_libraries(profile_probe PRIVATE fastrtps)
+          CMAKE
+          cat > "$scratch/probe.cpp" <<'CPP'
+          #include <fastdds/dds/domain/DomainParticipantFactory.hpp>
+          #include <fastrtps/attributes/PublisherAttributes.h>
+          #include <fastrtps/xmlparser/XMLProfileManager.h>
+          #include <iostream>
+          #include <string_view>
+
+          int main(int argc, char** argv) {
+            using eprosima::fastrtps::PublisherAttributes;
+            using eprosima::fastrtps::xmlparser::XMLP_ret;
+            using eprosima::fastrtps::xmlparser::XMLProfileManager;
+            using eprosima::fastrtps::types::ReturnCode_t;
+            using eprosima::fastdds::dds::DomainParticipantFactory;
+            if (argc != 2 || (std::string_view(argv[1]) != "A" && std::string_view(argv[1]) != "B")) return 65;
+            const bool expected = std::string_view(argv[1]) == "B";
+            if (DomainParticipantFactory::get_instance()->load_profiles() != ReturnCode_t::RETCODE_OK) return 65;
+            PublisherAttributes defaults, graph, app;
+            XMLProfileManager::getDefaultPublisherAttributes(defaults);
+            const bool present = XMLProfileManager::fillPublisherAttributes(
+                "ros_discovery_info", graph, false) == XMLP_ret::XML_OK;
+            const auto base = defaults.times.heartbeatPeriod;
+            const auto value = graph.times.heartbeatPeriod;
+            bool app_override = false;
+            for (const auto* name : {"/vehicle_command", "/system/state", "vehicle_command", "system/state",
+                                     "rt/vehicle_command", "rt/system/state"}) {
+              app_override |= XMLProfileManager::fillPublisherAttributes(name, app, false) == XMLP_ret::XML_OK;
+            }
+            std::cout << "arm=" << argv[1] << " graph_found=" << present
+                      << " graph_period_sec=" << value.seconds << " graph_period_ns=" << value.nanosec
+                      << " default_period_sec=" << base.seconds << " default_period_ns=" << base.nanosec
+                      << " app_override=" << app_override << '\n';
+            if (base.seconds != 3 || base.nanosec != 0 || app_override || present != expected) return 65;
+            if (expected && (value.seconds != 0 || value.nanosec != 250000000)) return 65;
+          }
+          CPP
+          if ! { cmake -S "$scratch" -B "$scratch/cmake" && cmake --build "$scratch/cmake" -j2; } > "$out/probe-build.log" 2>&1; then
+            echo '{"classification":"infrastructure_failure","reason":"profile lookup probe did not build"}' > "$out/experiment.json"
+            tail -n 30 "$out/probe-build.log"
+            exit 1
+          fi
+          common=(env -u FASTRTPS_DEFAULT_PROFILES_FILE -u FASTDDS_DEFAULT_PROFILES_FILE
+                  -u SKIP_DEFAULT_XML -u FASTDDS_ENVIRONMENT_FILE -u RMW_FASTRTPS_USE_QOS_FROM_XML
+                  RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_LOCALHOST_ONLY=1)
+          order=(A B B A)
+          any_fail=0
+          for i in 0 1 2 3; do
+            arm="${order[$i]}"
+            group="$out/0$((i+1))-$arm"
+            mkdir -p "$group"
+            flags=()
+            if [ "$arm" = B ]; then
+              flags+=("FASTRTPS_DEFAULT_PROFILES_FILE=$profile")
+            fi
+            if ! "${common[@]}" "${flags[@]}" "$scratch/cmake/profile_probe" "$arm" \
+                >"$group/profile-lookup.log" 2>&1; then
+              printf '{"classification":"profile_lookup_failure","arm":"%s","primary_rc":null,"secondary_rc":null}\n' \
+                "$arm" >"$group/entries.json"
+              any_fail=1
+              continue
+            fi
+            primary_domain=$((150+2*i))
+            secondary_domain=$((151+2*i))
+            p=0
+            s=0
+            mkdir -p "$scratch/ros-$primary_domain" "$scratch/ros-$secondary_domain"
+            "${common[@]}" "${flags[@]}" ROS_DOMAIN_ID="$primary_domain" LEASE_TEST_DOMAIN_ID="$primary_domain" \
+              ROS_HOME="$scratch/ros-$primary_domain" \
+              bash scripts/vehicle_state_lease_red_green.sh "$group/primary" >"$group/primary.console.log" 2>&1 || p=$?
+            "${common[@]}" "${flags[@]}" ROS_DOMAIN_ID="$secondary_domain" LEASE_TEST_DOMAIN_ID="$secondary_domain" \
+              ROS_HOME="$scratch/ros-$secondary_domain" \
+              bash scripts/fault_injection_smoke.sh "$group/secondary" >"$group/secondary.console.log" 2>&1 || s=$?
+            printf '{"classification":"ran_original_checks","arm":"%s","primary_domain":%d,"secondary_domain":%d,"primary_rc":%d,"secondary_rc":%d}\n' \
+              "$arm" "$primary_domain" "$secondary_domain" "$p" "$s" >"$group/entries.json"
+            cat "$group/profile-lookup.log" "$group/entries.json"
+            if [ "$p" -ne 0 ] || [ "$s" -ne 0 ]; then any_fail=1; fi
+          done
+          (cd "$out"; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum) > "$out/SHA256SUMS"
+          test "$any_fail" -eq 0
+      - name: Archive raw graph, command and state observations including failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: issue16-dds-graph-abba
+          path: build/issue16-observers/
+          if-no-files-found: warn
+          retention-days: 14

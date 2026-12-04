@@ -241,8 +241,12 @@ class Harness(Node):
         for line in complete.splitlines():
             if line.startswith(b"{"):
                 row = json.loads(line)
-                self.record("simulated_sink_consumed", **row)
-                self.sink_rows.append(row)
+                if row.get("kind") == "graph":
+                    self.record("native_sink_graph_snapshot", topics=row["topics"],
+                                observer_wall_ns=row["observer_wall_ns"])
+                else:
+                    self.record("simulated_sink_consumed", **row)
+                    self.sink_rows.append(row)
         self.sink_offset += len(complete) + len(sep)
 
     def arbiter_writers(self, active_name="command_arbiter_node", retired=None):
@@ -500,7 +504,29 @@ def run(h):
         def replacement_writers():
             return h.arbiter_writers(active_name=replacement_name, retired=old)
 
-        h.wait(lambda: replacement_writers() is not None)
+        try:
+            h.wait(lambda: replacement_writers() is not None)
+        except AssertionError as err:
+            # Optional evidence only: the ORIGINAL 3s result is final. Never
+            # send a task event or use post-deadline identity to resume this case.
+            if os.environ.get("LEASE_GRAPH_DIAGNOSTICS") == "1" and str(err) == "condition timed out after 3.0s":
+                h.record("observer_deadline_failed", wall_ns=time.time_ns(), budget_sec=3.0)
+                deadline = time.monotonic() + 2.0
+                try:
+                    while time.monotonic() < deadline:
+                        # Do not spin the harness timer: it publishes simulated inputs.
+                        time.sleep(0.05)
+                        h.sink_poll()
+                        topics = {}
+                        for topic in old:
+                            topics[topic] = [
+                                {"name": ep.node_name, "namespace": ep.node_namespace,
+                                 "gid": bytes(ep.endpoint_gid).hex()}
+                                for ep in h.get_publishers_info_by_topic(topic)]
+                        h.record("post_deadline_python_graph", observer_wall_ns=time.time_ns(), topics=topics)
+                except Exception as diagnostic_error:
+                    h.record("post_deadline_observer_error", detail=str(diagnostic_error))
+            raise
         new_mapping = replacement_writers()
         assert new_mapping is not None
         new, discovered_retired = new_mapping
