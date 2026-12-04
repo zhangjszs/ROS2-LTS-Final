@@ -122,12 +122,15 @@ fi
 run_gate lint 1 bash -c 'bash scripts/lint_cpp.sh && bash scripts/lint_shell.sh'
 run_gate cpp20 1 bash scripts/check_cpp20.sh
 run_gate core-standalone 1 bash scripts/core_standalone_check.sh
+run_gate vehicle-state-replay-diff 1 python3 -m unittest discover -s tests -p 'test_vehicle_state_replay_*.py'
 run_gate benchmark 1 bash scripts/benchmark_regression.sh
 # #48：调参声明机检——预检单测 + 文档/声明一致性 + 参考配置可满足性（实跑两场参考）。
 # 声明与准则只在调参轮使用，但它把“准则焊死/随手放宽”两类作弊在开跑前就卡住。
 run_gate tuning-precheck 1 bash -c 'python3 scripts/tuning_precheck.py selftest && python3 scripts/tuning_precheck.py check-doc && python3 scripts/tuning_precheck.py check'
 if [ "${QUICK:-0}" != 1 ]; then
     run_gate headless-smoke 1 bash scripts/headless_smoke.sh
+    # #107：当前实现 GREEN 硬门；历史 RED→GREEN 需隔离 Jazzy workspace，不在本机替换源码。
+    run_gate vehicle-state-lease 1 bash scripts/vehicle_state_lease_smoke.sh build/vehicle_state_lease
     run_gate qos-contract 1 bash scripts/qos_contract_check.sh
     run_gate closed-loop 1 bash scripts/closed_loop_sim_smoke.sh
     run_gate closed-loop-fault 1 bash scripts/closed_loop_fault_smoke.sh
@@ -176,8 +179,19 @@ elapsed=$(( $(date +%s) - t0 ))
         [ "$first" -eq 1 ] && first=0 || printf ','
         printf '"%s":"%s"' "${name}" "${status}"
     done
+    # Additive field: keep the legacy gates map (name -> status) unchanged.
+    printf '},"gate_seconds":{'
+    first=1
+    for r in "${ROWS[@]}"; do
+        IFS='|' read -r name hard status secs rc <<<"$r"
+        [ "$first" -eq 1 ] && first=0 || printf ','
+        printf '"%s":%s' "${name}" "${secs}"
+    done
     printf '}}\n'
 } >>"${OUT}/history.jsonl"
+
+# Timing diagnostics are advisory, including when Python is unavailable.
+python3 scripts/gate_budget_check.py || echo "WARN timing budget unavailable"
 
 if [ "${HARD_FAIL}" -eq 0 ]; then
     echo "drive_gates: 全部硬门禁通过（${elapsed}s）；逐门结果见 ${OUT}/last.json"
