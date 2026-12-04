@@ -115,6 +115,9 @@ class LocalDriveGateTest(unittest.TestCase):
             scripts = root / 'scripts'
             scripts.mkdir()
             (root / 'tests').mkdir()
+            # #109 may add the replay gate when the independent PRs are integrated.
+            (root / 'tests/test_vehicle_state_replay_fixture.py').write_text(
+                'import unittest\nclass Fixture(unittest.TestCase):\n    def test_stub(self): pass\n')
             shutil.copyfile(HOOK.parents[1] / 'drive_gates.sh', scripts / 'drive_gates.sh')
             bin_dir = root / 'bin'
             bin_dir.mkdir()
@@ -131,19 +134,23 @@ class LocalDriveGateTest(unittest.TestCase):
             (scripts / 'gate_budget_check.py').write_text('raise SystemExit(0)\n')
             (scripts / 'acceleration_finish_smoke.sh').write_text('test "${ENABLE_FINISH_EVENT:-1}" = 1\n')
             (scripts / 'skidpad_finish_smoke.sh').write_text('test "${REQUIRED_LAPS:-2}" = 2\n')
-            (scripts / 'vehicle_state_lease_smoke.sh').write_text('exit 7\n')
             env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
                        QUICK='0', SKIP_BUILD='0', SKIP_SOURCE_WS='0', ALLOW_MISSING_TOOLS='0',
                        IGNORE_PKGS='hello_world huat_launch')
             for key in ('ROS_HOME', 'TMPDIR', 'BASH_ENV', 'ENABLE_FINISH_EVENT', 'REQUIRED_LAPS'):
                 env.pop(key, None)
-            result = subprocess.run(['bash', str(scripts / 'drive_gates.sh')], cwd=root, env=env,
-                                    capture_output=True, text=True, timeout=30)
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            ledger = json.loads((root / 'build/drive_gates/last.json').read_text())
-            self.assertEqual(ledger['hard_fail'], 1)
-            gate = next(g for g in ledger['gates'] if g['name'] == 'vehicle-state-lease')
-            self.assertEqual((gate['hard'], gate['status'], gate['rc']), (1, 'FAIL', 7))
+            for lease_rc, expected, status in ((0, 0, 'PASS'), (7, 1, 'FAIL')):
+                with self.subTest(lease_rc=lease_rc):
+                    (scripts / 'vehicle_state_lease_smoke.sh').write_text(f'exit {lease_rc}\n')
+                    result = subprocess.run(['bash', str(scripts / 'drive_gates.sh')], cwd=root, env=env,
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                    ledger = json.loads((root / 'build/drive_gates/last.json').read_text())
+                    self.assertEqual(ledger['hard_fail'], expected)
+                    gate = next(g for g in ledger['gates'] if g['name'] == 'vehicle-state-lease')
+                    self.assertEqual((gate['hard'], gate['status'], gate['rc']), (1, status, lease_rc))
+                    self.assertTrue(all(g['status'] == 'PASS' for g in ledger['gates']
+                                        if g['name'] != 'vehicle-state-lease'), result.stdout)
 
 
 if __name__ == '__main__':
