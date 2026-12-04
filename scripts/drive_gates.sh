@@ -178,8 +178,19 @@ elapsed=$(( $(date +%s) - t0 ))
         [ "$first" -eq 1 ] && first=0 || printf ','
         printf '"%s":"%s"' "${name}" "${status}"
     done
+    # Additive field: keep the legacy gates map (name -> status) unchanged.
+    printf '},"gate_seconds":{'
+    first=1
+    for r in "${ROWS[@]}"; do
+        IFS='|' read -r name hard status secs rc <<<"$r"
+        [ "$first" -eq 1 ] && first=0 || printf ','
+        printf '"%s":%s' "${name}" "${secs}"
+    done
     printf '}}\n'
 } >>"${OUT}/history.jsonl"
+
+# Timing diagnostics are advisory, including when Python is unavailable.
+python3 scripts/gate_budget_check.py || echo "WARN timing budget unavailable"
 
 if [ "${HARD_FAIL}" -eq 0 ]; then
     echo "drive_gates: 全部硬门禁通过（${elapsed}s）；逐门结果见 ${OUT}/last.json"
