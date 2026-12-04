@@ -128,6 +128,8 @@ run_gate benchmark 1 bash scripts/benchmark_regression.sh
 run_gate tuning-precheck 1 bash -c 'python3 scripts/tuning_precheck.py selftest && python3 scripts/tuning_precheck.py check-doc && python3 scripts/tuning_precheck.py check'
 if [ "${QUICK:-0}" != 1 ]; then
     run_gate headless-smoke 1 bash scripts/headless_smoke.sh
+    # #107：当前实现 GREEN 硬门；历史 RED→GREEN 需隔离 Jazzy workspace，不在本机替换源码。
+    run_gate vehicle-state-lease 1 bash scripts/vehicle_state_lease_smoke.sh build/vehicle_state_lease
     run_gate qos-contract 1 bash scripts/qos_contract_check.sh
     run_gate closed-loop 1 bash scripts/closed_loop_sim_smoke.sh
     run_gate closed-loop-fault 1 bash scripts/closed_loop_fault_smoke.sh
