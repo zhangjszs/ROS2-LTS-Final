@@ -28,14 +28,24 @@ include_directories(
   include
 )
 
-add_executable(pure_pursuit_controller
-  src/pure_pursuit_controller.cpp
-  src/pure_pursuit_params.cpp
+add_library(pure_pursuit_control_lib STATIC
   src/control/vehicle_command_encoder.cpp
   src/control/input_guard.cpp
 )
 
+target_link_libraries(pure_pursuit_control_lib
+  common_msgs::common_msgs
+  rclcpp::rclcpp
+  std_msgs::std_msgs
+)
+
+add_executable(pure_pursuit_controller
+  src/pure_pursuit_controller.cpp
+  src/pure_pursuit_params.cpp
+)
+
 target_link_libraries(pure_pursuit_controller
+  pure_pursuit_control_lib
   common_msgs::common_msgs
   diagnostic_updater::diagnostic_updater
   geometry_msgs::geometry_msgs
@@ -62,10 +72,9 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_pure_pursuit
     test/test_pure_pursuit.cpp
-    src/control/input_guard.cpp
-    src/control/vehicle_command_encoder.cpp
   )
   target_link_libraries(test_pure_pursuit
+    pure_pursuit_control_lib
     common_msgs::common_msgs
     diagnostic_updater::diagnostic_updater
     geometry_msgs::geometry_msgs
@@ -96,9 +105,9 @@ if(BUILD_TESTING)
   # #15：跨消息边界（物理量 → HuatVehicleCmd → 解码）的指令往返一致性
   ament_add_gtest(test_command_roundtrip
     test/test_command_roundtrip.cpp
-    src/control/vehicle_command_encoder.cpp
   )
   target_link_libraries(test_command_roundtrip
+    pure_pursuit_control_lib
     common_msgs::common_msgs
     rclcpp::rclcpp
   )
