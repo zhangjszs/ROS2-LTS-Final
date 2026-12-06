@@ -44,7 +44,7 @@ Track-drive stop requests are now separated from the final system stop:
 Example without changing rosbag contents:
 
 ```bash
-roslaunch huat_launch track_run.launch \
+ros2 launch huat_launch fsac.launch.py \
   pointcloud_topic:=/velodyne_points \
   raw_ins_topic:=/INS/ASENSING_INS \
   fused_cones_topic:=/sensors/cones/fused

@@ -3,8 +3,8 @@
 # 一条命令跑完整门禁（本地与 CI 同一套判据），供人、cron、agent 复用。
 #
 #   bash scripts/drive_gates.sh              # 全跑（含构建，慢）
-#   SKIP_BUILD=1 bash scripts/drive_gates.sh # 只跑运行时门禁（已构建过时用）
-#   QUICK=1     bash scripts/drive_gates.sh # lint + 无 ROS 独立检查（秒级，改完就跑）
+#   SKIP_BUILD=1 bash scripts/drive_gates.sh # 跳过前置 build/test-run/test-enforce，跑其余门禁
+#   QUICK=1     bash scripts/drive_gates.sh # 跳过前置 build/test 与多节点运行时冒烟（仍跑 lint/cpp20/core-standalone/benchmark/tuning-precheck）
 #
 # 退出码只反映**硬门禁**；三条容差型集成门禁（闭环 / 闭环故障样本 / 故障注入）观察期已攒够
 # 连续绿（CI 步骤记录 + 本脚本 history.jsonl，台账见 #17），已随 ci.yml 转正为硬门禁。
