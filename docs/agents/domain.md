@@ -4,33 +4,35 @@ How the engineering skills should consume this repo's domain documentation when 
 
 ## Before exploring, read these
 
-- **`CONTEXT.md`** at the repo root, or
-- **`CONTEXT-MAP.md`** at the repo root if it exists: it points at one `CONTEXT.md` per context. Read each one relevant to the topic.
-- **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
+- **`docs/README.md`** — the engineering-docs index. Start here, then open only the docs relevant to your topic.
+- Topic authorities: interface topics/QoS/units → `docs/INTERFACE_CONTRACT.md`; Core/ROS boundary decision → `docs/CORE_ROS_BOUNDARY_ADR.md`; tuning freeze protocol → `docs/MPC_TUNING_FREEZE.md`.
+- **`.agent/DECISIONS.md`** — long-term decision ledger (D-001+). Treat adopted decisions as standing constraints: don't re-invent or re-ask settled direction.
 
-If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
+If a referenced file doesn't exist, **proceed silently**. Don't flag its absence; don't suggest creating it upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates a root `CONTEXT.md` glossary lazily when terms or decisions actually get resolved.
 
 ## File structure
 
-This repo is **single-context**:
+This repo is **single-context**. There is no `CONTEXT.md` and no `docs/adr/` directory yet; adopted ADRs live as top-level files under `docs/` and are indexed in `docs/README.md`:
 
 ```
 /
-├── CONTEXT.md
-├── docs/adr/
-│   ├── 0001-<decision>.md
-│   └── 0002-<decision>.md
+├── AGENTS.md                    # agent 工程契约（协作/集成/构建/验证）
+├── CLAUDE.md                    # 架构与领域上下文
+├── docs/                        # 工程文档（README.md 为索引）
+│   ├── INTERFACE_CONTRACT.md    # 接口契约单一权威
+│   ├── CORE_ROS_BOUNDARY_ADR.md # 已采纳 ADR
+│   └── ...
 └── src/
 ```
 
-## Use the glossary's vocabulary
+## Use the vocabulary the project actually uses
 
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `CONTEXT.md`. Don't drift to synonyms the glossary explicitly avoids.
+There is no glossary yet. When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the terms as defined in `CLAUDE.md` ("Key Design Details") and `docs/INTERFACE_CONTRACT.md` — e.g. `pathlimits`, `contract::makeQoS`, cone color/size semantics. Don't drift to synonyms.
 
-If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
+If the concept you need isn't defined anywhere, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
 
-## Flag ADR conflicts
+## Flag decision conflicts
 
-If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
+If your output contradicts an adopted decision (an entry in `docs/CORE_ROS_BOUNDARY_ADR.md` or `.agent/DECISIONS.md`), surface it explicitly rather than silently overriding:
 
-> _Contradicts ADR-0007 (event-sourced orders), but worth reopening because…_
+> _Contradicts D-015 (defer mapper/ESKF/factor-graph), but worth reopening because…_

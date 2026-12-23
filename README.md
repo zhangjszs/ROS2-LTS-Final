@@ -151,6 +151,8 @@ bash scripts/core_standalone_check.sh
 
 `SKIP_BUILD=1` 仅跳过前置构建与 ROS 包测试，`QUICK=1` 还跳过多节点运行时检查；两者都会继续调用 `check_cpp20.sh`（内部仍执行 `colcon build`）、离线 benchmark 与调参预检，因此均不是真正的免构建或无 ROS 入口。
 
+本地增量反馈（#67）：在已加载 ROS 环境、上游依赖已构建的工作区，可用 `bash scripts/affected_gates.sh [base-ref]`（默认 `origin/main`），按 Git 变更与 colcon 实际包路径选择受影响包及反向依赖，执行 build、test 和 test-result。源码无法归属时非零退出；无源码变更的空跑不代表全量通过。`bash scripts/affected_gates_selftest.sh` 仅验证选包和失败传播，无需 ROS。`QUICK=1 bash scripts/drive_gates.sh` 与此增量入口用途不同；合入前仍须运行仓库全量门禁，不将增量入口接入 CI。
+
 MPC 调参按[冻结协议](docs/MPC_TUNING_FREEZE.md)进行，统一通过 `bash scripts/tuning_driver.sh` 读取 [`config/mpc_tuning_declaration.json`](config/mpc_tuning_declaration.json)。上述命令是验证入口，不是当前版本测试全部通过的声明。
 
 ## 文档导航

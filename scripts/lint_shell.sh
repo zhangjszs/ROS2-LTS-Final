@@ -101,6 +101,10 @@ if ! bash "${WORKSPACE_ROOT}/scripts/node_readiness_selftest.sh"; then
 fi
 echo "✔ node readiness selftest passed"
 
+# #126: exercise the versioned hook using isolated Git repos and a mock gate.
+python3 "${WORKSPACE_ROOT}/tests/test_pre_push.py" -v
+
+
 echo "=== [4/4] shellcheck (advisory) ==="
 if ! command -v shellcheck >/dev/null 2>&1; then
     echo "⚠ shellcheck 未安装，跳过建议性检查（CI 的 apt 步骤已安装它；本地装法：apt-get install shellcheck）"

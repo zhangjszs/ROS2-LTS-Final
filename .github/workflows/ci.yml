@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [ main, fix/fsac-fail-closed-arbiter-20261115 ]
 
+# Only superseded runs of the same PR may be cancelled. Preserve main and manual evidence.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 jobs:
   build-test-lint:
     runs-on: ubuntu-24.04
@@ -20,7 +28,9 @@ jobs:
       CI_IGNORE_PKGS: hello_world huat_launch
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install build tools (ccache, mold, clang-format, cppcheck, libgtest-dev)
         run: |
@@ -32,12 +42,12 @@ jobs:
           sudo apt-get install -y ccache mold clang-format cppcheck shellcheck libgtest-dev
 
       - name: Prepare ROS 2 ${{ env.ROS_DISTRO }}
-        uses: ros-tooling/setup-ros@v0.7
+        uses: ros-tooling/setup-ros@2d60e14bc521d89ecbf9b5a9703159fdae7b993e # v0.7
         with:
           required-ros-distributions: ${{ env.ROS_DISTRO }}
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-${{ runner.os }}-${{ env.ROS_DISTRO }}-${{ hashFiles('colcon_defaults.yaml', 'src/**/CMakeLists.txt') }}
@@ -61,6 +71,10 @@ jobs:
       - name: Core standalone check (no ROS, ASan+UBSan, #22)
         timeout-minutes: 5
         run: bash scripts/core_standalone_check.sh
+
+      - name: Vehicle-state replay comparison fixtures (no ROS, #24)
+        timeout-minutes: 1
+        run: python3 -m unittest discover -s tests -p 'test_vehicle_state_replay_*.py'
 
       - name: Build (Release, C++20, mold + ccache, tests on)
         id: workspace-build
@@ -162,9 +176,17 @@ jobs:
             echo "FAIL: REQUIRED_LAPS=3 负样本应非 0 退出（计圈判据未真正证伪）"; exit 1
           fi
 
+      # #92: online planner data plane, using the same wrapper as drive_gates.
+      - name: Skidpad online data plane (#92, positive + planner-disabled negative)
+        timeout-minutes: 8
+        run: |
+          source "/opt/ros/${ROS_DISTRO}/setup.bash"
+          source install/setup.bash
+          bash scripts/skidpad_closed_loop_gate.sh build/skidpad_closed_loop_ci
+
       - name: Upload benchmark results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-regression
           path: |
@@ -175,6 +197,9 @@ jobs:
             build/vehicle_state_lease/*.json
             build/vehicle_state_lease_red_green/**/*.json
             build/vehicle_state_lease_red_green/**/*.log
+            build/skidpad_closed_loop_ci/**/*.json
+            build/skidpad_closed_loop_ci/**/exit-code.txt
+            build/skidpad_closed_loop_ci/*.console.log
           if-no-files-found: ignore
           retention-days: 14
 
@@ -184,7 +209,7 @@ jobs:
 
       - name: Upload test results on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-results
           path: |

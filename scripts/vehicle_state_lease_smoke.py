@@ -40,6 +40,11 @@ class Harness(Node):
         self.cases = []
         self.processes = {}
         self.logs = []
+        self.sink_log = None
+        self.sink_offset = 0
+        self.last_sink_graph = None
+        self.pending_replacement_gids = {}
+        self.sink_rows = []
         self.stop = self.state = self.command = None
         self.monitor_inputs = None
         # 重启故障场景启用逐消息约束，不依赖 harness 的调度新鲜度。
@@ -129,16 +134,20 @@ class Harness(Node):
         if self.enforce_safe_stream and not self.stop:
             raise AssertionError("unsafe stop=false frame observed after monitor restart")
 
-    def on_state(self, m):
+    def on_state(self, m, info):
         self.state, self.state_at = m, time.monotonic()
         self.record("system_state", stop=bool(m.stop_active), task=int(m.task_state),
-                    kind=int(m.stop_kind), can_drive=bool(m.can_drive), pedal=int(m.pedal_ratio))
+                    kind=int(m.stop_kind), can_drive=bool(m.can_drive), pedal=int(m.pedal_ratio),
+                    source_ns=info["source_timestamp"], received_ns=info["received_timestamp"],
+                    callback_wall_ns=time.time_ns())
         if self.enforce_safe_stream and (not m.stop_active or m.can_drive):
             raise AssertionError("unsafe task state frame observed after monitor restart")
 
-    def on_command(self, m):
+    def on_command(self, m, info):
         self.command, self.command_at = m, time.monotonic()
-        self.record("vehicle_command", pedal=int(m.pedal_ratio), brake=int(m.brake_force))
+        self.record("vehicle_command", pedal=int(m.pedal_ratio), brake=int(m.brake_force),
+                    source_ns=info["source_timestamp"], received_ns=info["received_timestamp"],
+                    callback_wall_ns=time.time_ns())
         if self.enforce_safe_stream and (m.pedal_ratio != 0 or m.brake_force <= 0):
             raise AssertionError("unsafe actuator frame observed after monitor restart")
 
@@ -192,9 +201,11 @@ class Harness(Node):
         return self.stop is False and self.state is not None and not self.state.stop_active
 
     def event(self, event):
-        self.record("task_event", value=event)
+        now_ns = time.time_ns()
+        self.record("task_event", value=event, wall_ns=now_ns)
         self.pub_event.publish(String(data=event))
         self.pump(0.08)
+        return now_ns
 
     def event_until(self, event, acknowledged, budget=3.0):
         # 不同 Topic 无跨通道顺序保证：harness 先看到 stop=false，不代表仲裁器已处理。
@@ -219,26 +230,95 @@ class Harness(Node):
         self.wait(lambda: self.command is not None and self.command.pedal_ratio > 0
                   and self.state.can_drive)
 
-    def start(self, name):
-        exe = "safety_monitor" if name == "monitor" else "command_arbiter_node"
+    def sink_poll(self):
+        # A failed graph predicate must not hide on-wire evidence. Read only
+        # complete flushed lines; both CI entry points collect timeline.json.
+        with self.sink_log.open("rb") as f:
+            f.seek(self.sink_offset)
+            complete, sep, _ = f.read().rpartition(b"\n")
+        if not sep:
+            return
+        for line in complete.splitlines():
+            if line.startswith(b"{"):
+                row = json.loads(line)
+                self.record("simulated_sink_consumed", **row)
+                self.sink_rows.append(row)
+        self.sink_offset += len(complete) + len(sep)
+
+    def arbiter_writers(self, active_name="command_arbiter_node", retired=None):
+        active, discovered_retired, graph = {}, {}, {}
+        self.sink_poll()
+        for topic in ("/vehicle_command", "/system/state"):
+            endpoints = self.get_publishers_info_by_topic(topic)
+            graph[topic] = [{"name": e.node_name, "namespace": e.node_namespace,
+                             "gid": bytes(e.endpoint_gid).hex()} for e in endpoints]
+        if graph != self.last_sink_graph:
+            self.record("arbiter_graph_snapshot", active_name=active_name, topics=graph)
+            self.last_sink_graph = graph
+        graph_ready = True
+        for topic, endpoints in graph.items():
+            candidates = set()
+            pending = self.pending_replacement_gids.setdefault(topic, set())
+            unresolved_now = False
+            for endpoint in endpoints:
+                name, gid = endpoint["name"], endpoint["gid"]
+                assert gid and int(gid, 16) != 0, endpoint
+                if (retired is not None and name == "_NODE_NAME_UNKNOWN_"
+                        and endpoint["namespace"] == "_NODE_NAMESPACE_UNKNOWN_"
+                        and gid != retired[topic]):
+                    # Fast DDS may advertise the new endpoint before its ROS
+                    # name metadata. It is not ready until this same GID is named.
+                    pending.add(gid)
+                    unresolved_now = True
+                    continue
+                assert endpoint["namespace"] == "/", endpoint
+                if retired is not None and gid == retired[topic]:
+                    assert name == "command_arbiter_node", endpoint
+                    discovered_retired[topic] = gid
+                else:
+                    assert name == active_name, f"unexpected publisher on {topic}: {endpoint}"
+                    candidates.add(gid)
+            if retired is not None:
+                assert len(pending | candidates) <= 1, f"unexpected replacement writer GID(s) on {topic}"
+            if unresolved_now or len(candidates) != 1:
+                graph_ready = False
+            else:
+                assert pending <= candidates, f"unresolved previous candidate on {topic}"
+                active[topic] = next(iter(candidates))
+        return (active, discovered_retired) if graph_ready else None
+
+    def start(self, name, test_node_name=None):
+        exe = {"monitor": "safety_monitor", "arbiter": "command_arbiter_node",
+               "sink": "lease_test_simulated_sink"}[name]
         path = Path(get_package_prefix("safety_monitor")) / "lib/safety_monitor" / exe
         args = [str(path), "--ros-args", "-p", "use_sim_time:=true"]
         if name == "monitor":
             args += ["-p", f"safety.state_timeout_sec:={STATE_TIMEOUT}", "-p", f"planner_timeout:={PATH_TIMEOUT}",
                      "-p", "stop_request_topic:=/planning/track/stop_request",
                      "-p", "reset_stop_topic:=/system/reset_stop"]
-        else:
+        elif name == "arbiter":
             args += ["-p", "task.autostart:=false"]
-        log = (OUT / f"{name}_{len(self.logs)}.log").open("w")
+        if test_node_name is not None:
+            assert name == "arbiter"
+            args += ["-r", f"__node:={test_node_name}"]
+        log_path = OUT / f"{name}_{len(self.logs)}.log"
+        if name == "sink":
+            self.sink_log = log_path
+        log = log_path.open("w")
         self.logs.append(log)
         self.processes[name] = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        self.record("process_start", name=name, pid=self.processes[name].pid)
+        now_ns = time.time_ns()
+        self.record("process_start", name=name, pid=self.processes[name].pid,
+                    wall_ns=now_ns, test_node_name=test_node_name)
+        return now_ns
 
     def kill(self, name):
         p = self.processes.pop(name)
         os.killpg(p.pid, signal.SIGKILL)
         p.wait(timeout=3)
-        self.record("process_kill", name=name)
+        now_ns = time.time_ns()
+        self.record("process_kill", name=name, pid=p.pid, wall_ns=now_ns, returncode=p.returncode)
+        return now_ns
 
     def case(self, name, action):
         self.record("trigger", case=name, last_vehicle_input=self.last_vehicle_rx, last_path_input=self.last_path_rx,
@@ -262,6 +342,8 @@ class Harness(Node):
             self.cases.append({"case": name, "status": "FAIL", "reason": str(exc), "timeline_start": start})
             raise
         finally:
+            if self.sink_log is not None and self.sink_log.is_file():
+                self.sink_poll()
             self.save()
 
     def save(self, status="RUNNING", reason=None):
@@ -386,14 +468,99 @@ def run(h):
     h.case("fault_latch_survives_healthy_data", fault)
 
     def arbiter_restart():
+        h.start("sink")
         h.drive()
-        h.kill("arbiter")
+        h.wait(lambda: h.arbiter_writers() is not None)
+        old_mapping = h.arbiter_writers()
+        assert old_mapping is not None
+        old, _ = old_mapping
+        h.record("arbiter_writers_old", writers=old, pid=h.processes["arbiter"].pid)
+
+        def consumed(writers, after_ns=0):
+            h.sink_poll()
+            return [r for r in h.sink_rows
+                    if r["writer_gid"] == writers[r["topic"]] and r["consumed_ns"] >= after_ns]
+
+        def both_topics(rows):
+            return {r["topic"] for r in rows} == set(old)
+
+        def driven_baseline():
+            rows = consumed(old)
+            return any(r.get("pedal", 0) > 0 for r in rows) and any(r.get("can_drive") for r in rows)
+
+        h.wait(driven_baseline)
+        stopped_ns = h.kill("arbiter")
         h.command = h.state = None
-        h.start("arbiter")
-        h.wait(lambda: h.state is not None and h.command is not None)
+        # Distinct test-only ROS node identity disambiguates the killed DDS
+        # participant in discovery. No topic/parameter/production name changes.
+        replacement_name = "lease_test_replacement_arbiter"
+        spawned_ns = h.start("arbiter", test_node_name=replacement_name)
+        spawn_index = len(h.timeline) - 1
+
+        def replacement_writers():
+            return h.arbiter_writers(active_name=replacement_name, retired=old)
+
+        h.wait(lambda: replacement_writers() is not None)
+        new_mapping = replacement_writers()
+        assert new_mapping is not None
+        new, discovered_retired = new_mapping
+        h.wait(lambda: both_topics(consumed(new, spawned_ns)))
+        h.record("arbiter_writers_ready", writers=new, discovered_retired_writers=discovered_retired,
+                 pid=h.processes["arbiter"].pid, node_name=replacement_name, wall_ns=time.time_ns())
         h.pump(0.4)
         assert h.state.task_state == HuatSystemState.TASK_IDLE
         assert not h.state.can_drive and h.command.pedal_ratio == 0 and h.command.brake_force > 0
+        h.event("start")  # no fresh ARM since restart; isolated consumer must remain safe
+        h.event("arm")
+        fresh_start_ns = h.event("start")
+        h.wait(lambda: any(r.get("pedal", 0) > 0 for r in consumed(new, fresh_start_ns))
+               and any(r.get("can_drive") for r in consumed(new, fresh_start_ns)))
+        h.event("finish")
+        h.wait(h.braked)
+        h.event_until("reset", h.ready)
+
+        h.kill("sink")
+        h.sink_poll()
+        late = []
+        pre_start = []
+        for row in h.sink_rows:
+            topic, gid = row["topic"], row["writer_gid"]
+            source, received, application = row["source_ns"], row["received_ns"], row["consumed_ns"]
+            assert len(gid) == len(old[topic]) and int(gid, 16) != 0, row
+            # In this one-host isolated run these are DDS/CLOCK_REALTIME ns;
+            # fail closed if the RMW cannot report meaningful timestamps.
+            assert 0 < source <= received <= application, row
+            assert gid in (old[topic], new[topic]), row
+            if gid == old[topic]:
+                assert source <= stopped_ns, row
+                if application >= spawned_ns:
+                    late.append(row)  # observed by this sink, never delivered to an actuator
+            else:
+                assert source >= spawned_ns, row
+                if source < fresh_start_ns:
+                    pre_start.append(row)
+                    if topic == "/vehicle_command":
+                        assert row["pedal"] == 0 and row["brake"] > 0, row
+                    else:
+                        assert not row["can_drive"] and row["task"] in (
+                            HuatSystemState.TASK_IDLE, HuatSystemState.TASK_ARMED), row
+        assert both_topics(pre_start)
+        copies = {(r["topic"], r["source_ns"]): r["consumed_ns"] for r in late}
+        old_harness_copies = []
+        for row in h.timeline[spawn_index:]:
+            if row["event"] not in ("vehicle_command", "system_state"):
+                continue
+            assert 0 < row["source_ns"] <= row["received_ns"] <= row["callback_wall_ns"], row
+            if row["source_ns"] <= stopped_ns:
+                k = ("/vehicle_command" if row["event"] == "vehicle_command" else "/system/state",
+                     row["source_ns"])
+                old_harness_copies.append({"topic": k[0], "source_ns": k[1],
+                                           "sink_consumed_ns": copies.get(k)})
+        h.record("arbiter_restart_attribution", old_late_sink_copies=late,
+                 old_harness_copies=old_harness_copies,
+                 replacement_pre_start_frames=len(pre_start), old_process_exited_ns=stopped_ns,
+                 replacement_spawned_ns=spawned_ns, replacement_explicit_start_ns=fresh_start_ns)
+        h.sink_log = None
     h.case("arbiter_restart_no_permission", arbiter_restart)
 
     def monitor_restart():

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. It holds architecture and domain context; the agent engineering contract (collaboration, integration, build, validation) is **[AGENTS.md](AGENTS.md)**.
 
 ## Project Overview
 
@@ -15,9 +15,10 @@ colcon build --symlink-install
 # Build a single package
 colcon build --packages-select <package_name>
 
-# Build with tests enabled (tests are OFF by default)
-colcon build --cmake-args -DBUILD_TESTING=ON
-colcon test
+# Build with tests enabled (tests are OFF by default; CLI --cmake-args REPLACES the
+# defaults list — repeat mold/ccache flags, see AGENTS.md Build)
+colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DCMAKE_LINKER_TYPE=MOLD -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DBUILD_TESTING=ON
+colcon test --packages-ignore hello_world huat_launch && colcon test-result --verbose
 
 # Check ccache hit rate
 ccache -s
@@ -30,16 +31,18 @@ source install/setup.bash
 
 ## Local Validation Loop (mirrors CI)
 
+本地增量反馈（#67）：在已加载 ROS 环境、上游依赖已构建的工作区，可用 `bash scripts/affected_gates.sh [base-ref]`（默认 `origin/main`），按 Git 变更与 colcon 实际包路径选择受影响包及反向依赖，执行 build、test 和 test-result。源码无法归属时非零退出；无源码变更的空跑不代表全量通过。`bash scripts/affected_gates_selftest.sh` 仅验证选包和失败传播，无需 ROS。`QUICK=1 bash scripts/drive_gates.sh` 与此增量入口用途不同；合入前仍须运行仓库全量门禁，不将增量入口接入 CI。
+
 `.github/workflows/ci.yml` gates every push with the scripts below. Run the same loop locally instead of waiting for CI:
 
 ```bash
 bash scripts/lint_cpp.sh              # clang-format + cppcheck, no build — seconds; run after every edit batch
 bash scripts/lint_shell.sh [--strict]  # #41: bash -n over scripts/*.sh + git hooks (shellcheck advisory)
 bash scripts/check_cpp20.sh           # lint + full build with -DBUILD_TESTING=ON
-colcon test && colcon test-result     # enforce gtest results after build
+colcon test --packages-ignore hello_world huat_launch && colcon test-result --verbose     # enforce gtest results after build
 bash scripts/core_standalone_check.sh  # #22/#40: pure-std 单测脱 ROS 跑在 ASan+UBSan 下（含覆盖审计）
 
-source /opt/ros/jazzy/setup.bash && source install/setup.bash   # runtime checks need both
+source /opt/ros/<distro>/setup.bash && source install/setup.bash   # runtime checks need both; local distro = lyrical, CI = Jazzy
 bash scripts/headless_smoke.sh        # #13: nodes actually register on graph (no GUI/hardware)
 bash scripts/qos_contract_check.sh    # #14: live pub/sub endpoints + QoS on stop/state topics
 bash scripts/benchmark_regression.sh  # #17: offline deterministic core + injected fault negatives + track-source/baseline drift
@@ -88,6 +91,8 @@ integration gates (closed-loop / closed-loop-fault / fault-injection) are hard g
 (their observing period ended via the evidence ledger in #17 — history.jsonl stays the source of truth).
 
 A fast commit-time gate (clang-format on staged C++ files only) ships in `scripts/git-hooks/pre-commit`. Install per clone: `cp scripts/git-hooks/pre-commit .git/hooks/ && chmod +x .git/hooks/pre-commit`.
+
+#126 第一阶段提供可安装的本地 pre-push：[安装、负例、回滚与 CI 覆盖边界](docs/LOCAL_PUSH_GATES.md)。全量本地门禁包含 #107 当前实现的 GREEN 运行时验证；历史 RED→GREEN 会临时替换源码，必须在隔离 Jazzy 工作区运行，不能直接挂入普通本机 hook。API/Bot/网页合并不执行本地 hook，现有云端硬门禁保持不变。
 
 ## Launch Commands
 
@@ -197,4 +202,4 @@ Issues 以 GitHub Issues 形式跟踪(`zhangjszs/ROS2-LTS-Final`,经 `gh` CLI)�
 
 ### Domain docs
 
-单上下文布局:根目录 `CONTEXT.md` + `docs/adr/`。见 `docs/agents/domain.md`。
+单上下文，暂无根级 `CONTEXT.md` 与 `docs/adr/`（相关技能在缺失时静默跳过）。领域权威：`docs/README.md` 索引、`docs/INTERFACE_CONTRACT.md`、`docs/CORE_ROS_BOUNDARY_ADR.md`（已采纳 ADR 直接放 `docs/` 顶层）、`.agent/DECISIONS.md` 决策台账。见 `docs/agents/domain.md`。

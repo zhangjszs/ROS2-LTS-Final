@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Install from repo root: install -m 755 scripts/git-hooks/pre-push "$(git rev-parse --git-path hooks)/pre-push"
+# Local gate only: GitHub UI/API/Bot updates do not execute this hook.
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+head=$(git rev-parse HEAD)
+needs_gate=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+    # Deletions carry an all-zero local object ID and publish no code.
+    if [[ "$local_sha" =~ ^0+$ ]]; then
+        continue
+    fi
+    if [[ "$local_sha" != "$head" ]]; then
+        echo "pre-push: $local_ref is not checked-out HEAD; check out and validate each ref separately." >&2
+        exit 1
+    fi
+    needs_gate=1
+done
+[[ "$needs_gate" == 1 ]] || exit 0
+check_clean_checkout() {
+    local index_entries status
+    # git status can hide modifications to assume-unchanged / skip-worktree paths.
+    # Refuse these index modes rather than silently validating different content.
+    index_entries=$(git ls-files -v) || return 1
+    if grep -qE '^[a-zS] ' <<< "$index_entries"; then
+        echo 'pre-push: assume-unchanged or skip-worktree index entries prevent reliable validation.' >&2
+        return 1
+    fi
+    status=$(git status --porcelain --untracked-files=normal) || return 1
+    if [[ -n "$status" ]]; then
+        echo 'pre-push: working tree must be clean so validation matches the pushed commit.' >&2
+        return 1
+    fi
+}
+check_clean_checkout
+for tool in colcon ros2 clang-format cppcheck; do
+    command -v "$tool" >/dev/null || { echo "pre-push: missing $tool; source the supported ROS environment and install build tools." >&2; exit 1; }
+done
+# Never inherit skip modes, custom package exclusions or foreign colcon defaults.
+QUICK=0 SKIP_BUILD=0 ALLOW_MISSING_TOOLS=0 SKIP_SOURCE_WS=0 \
+    IGNORE_PKGS='hello_world huat_launch' COLCON_DEFAULTS_FILE="$root/colcon_defaults.yaml" \
+    bash scripts/drive_gates.sh
+if [[ $(git rev-parse HEAD) != "$head" ]] || ! check_clean_checkout; then
+    echo 'pre-push: HEAD or working tree changed during validation; retry with a clean checkout.' >&2
+    exit 1
+fi
+printf 'pre-push: full local drive_gates passed for %s\n' "$head"

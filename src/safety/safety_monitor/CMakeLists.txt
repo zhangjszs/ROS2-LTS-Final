@@ -51,6 +51,10 @@ install(TARGETS
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  # #107: isolated subscriber-only measurement sink; not installed in production builds.
+  add_executable(lease_test_simulated_sink test/lease_test_simulated_sink.cpp)
+  target_link_libraries(lease_test_simulated_sink common_msgs::common_msgs rclcpp::rclcpp)
+  install(TARGETS lease_test_simulated_sink DESTINATION lib/${PROJECT_NAME})
   ament_add_gtest(test_input_freshness test/test_input_freshness.cpp)
   target_link_libraries(test_input_freshness common_msgs::common_msgs stop_state_machine_core)
   ament_add_gtest(test_stop_state_machine
