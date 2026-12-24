@@ -34,6 +34,9 @@
 # ==============================================================================
 set -uo pipefail
 export ROS_LOCALHOST_ONLY=1
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/node_readiness.sh
+source "$SCRIPT_DIR/lib/node_readiness.sh"
 : "${ROS_HOME:=$PWD/build/.ros}"
 export ROS_HOME
 mkdir -p "$ROS_HOME"
@@ -70,7 +73,10 @@ TRACK_CSV="$TRACKS_DIR/acceleration_track.csv"
 # ── 1) 终点/缓冲区元数据来自 tracks.json（#81），不硬编码 ─────────────────────────
 EXPORT_DIR="$OUT_DIR/tracks_export"
 mkdir -p "$EXPORT_DIR"
-ros2 run track_benchmark benchmark_runner --export-tracks "$EXPORT_DIR" >/dev/null 2>"$OUT_DIR/export.log"
+ros2 run track_benchmark benchmark_runner --export-tracks "$EXPORT_DIR" >/dev/null 2>"$OUT_DIR/export.log" || {
+    echo "FAIL: track export failed"
+    exit 2
+}
 [ -f "$EXPORT_DIR/tracks.json" ] || { echo "FAIL: 未能导出 tracks.json"; tail -5 "$OUT_DIR/export.log"; exit 1; }
 
 if ! META_OUT="$(python3 - "$EXPORT_DIR/tracks.json" "$TRACK_ID" "$BRAKE_DECEL" "$SAFETY" <<'PY'
@@ -248,6 +254,8 @@ class Watch(Node):
     def on_state(self, m):
         self.state_n += 1
         x, v = m.car_state.x, m.v
+        if not all(map(math.isfinite, (x, m.car_state.y, v))):
+            raise ValueError("non-finite vehicle state")
         self.x_last, self.v_last = x, v
         self.x_max = max(self.x_max, x)
         self.y_abs_max = max(self.y_abs_max, abs(m.car_state.y))
@@ -291,6 +299,7 @@ while time.time() - t0 < budget:
         break
 
 snap = {
+    "schema": "fsac.accel_finish_smoke/v1",
     "enable_finish_event": expect_finish,
     "finish_x": finish_x,
     "runout_end_m": runout_end,
@@ -316,8 +325,6 @@ snap = {
     "can_drive": bool(w.final_state.can_drive) if w.final_state else True,
     "wall_used_s": round(time.time() - t0, 1),
 }
-with open(f"{out_dir}/accel_finish_report.json", "w") as f:
-    json.dump(snap, f, indent=2, sort_keys=True)
 print("判据快照：")
 for k, v in snap.items():
     print(f"  {k:<20}: {v}")
@@ -378,6 +385,9 @@ else:
         fails.append(f"负样本未产生任何失败征象（x_max={w.x_max:.3f} 未越过 runout_end_m={runout_end:.3f}）"
                      "：检查参考路径是否够长、墙钟预算是否足够让车冲过缓冲区")
 
+# Write only after observation, shutdown and all assertions completed.
+with open(f"{out_dir}/accel_finish_report.json", "w") as f:
+    json.dump(snap, f, indent=2, sort_keys=True, allow_nan=False)
 if fails:
     print("ACCEL-FINISH SMOKE FAILED:")
     for f in fails:
@@ -386,6 +396,12 @@ if fails:
 print("数据面断言通过")
 PY
 rc=$?
+for p in "${PIDS[@]}"; do
+    if ! probe_proc_alive "$p"; then
+        echo "FAIL: node $p exited during acceleration observation" >&2
+        exit 2
+    fi
+done
 if [ "$rc" -ne 0 ]; then
     echo "FAIL: 数据面断言未通过（rc=$rc）；节点日志尾部："
     tail -n 3 "$OUT_DIR"/*.log

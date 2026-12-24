@@ -132,14 +132,18 @@ class LocalDriveGateTest(unittest.TestCase):
                 (scripts / (name + '.sh')).write_text('exit 0\n')
             (scripts / 'tuning_precheck.py').write_text('raise SystemExit(0)\n')
             (scripts / 'gate_budget_check.py').write_text('raise SystemExit(0)\n')
-            (scripts / 'acceleration_finish_smoke.sh').write_text('test "${ENABLE_FINISH_EVENT:-1}" = 1\n')
-            (scripts / 'skidpad_finish_smoke.sh').write_text('test "${REQUIRED_LAPS:-2}" = 2\n')
+            (scripts / 'finish_gate.py').write_text(
+                'import os, sys\nraise SystemExit(int(os.environ[sys.argv[1] + "_rc"]))\n')
             env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
                        QUICK='0', SKIP_BUILD='0', SKIP_SOURCE_WS='0', ALLOW_MISSING_TOOLS='0',
                        IGNORE_PKGS='hello_world huat_launch')
             for key in ('ROS_HOME', 'TMPDIR', 'BASH_ENV', 'ENABLE_FINISH_EVENT', 'REQUIRED_LAPS'):
                 env.pop(key, None)
-            for lease_rc, skidpad_rc, expected in ((0, 0, 0), (7, 0, 1), (0, 9, 1)):
+            for lease_rc, skidpad_rc, accel_rc, finish_rc, expected in (
+                (0, 0, 0, 0, 0), (7, 0, 0, 0, 1), (0, 9, 0, 0, 1),
+                (0, 0, 1, 0, 1), (0, 0, 0, 1, 1),
+            ):
+                env.update(accel_rc=str(accel_rc), skidpad_rc=str(finish_rc))
                 with self.subTest(lease_rc=lease_rc, skidpad_rc=skidpad_rc):
                     (scripts / 'vehicle_state_lease_smoke.sh').write_text(f'exit {lease_rc}\n')
                     (scripts / 'skidpad_closed_loop_gate.sh').write_text(f'exit {skidpad_rc}\n')
@@ -148,7 +152,8 @@ class LocalDriveGateTest(unittest.TestCase):
                     self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                     ledger = json.loads((root / 'build/drive_gates/last.json').read_text())
                     self.assertEqual(ledger['hard_fail'], expected)
-                    gate_rcs = {'vehicle-state-lease': lease_rc, 'skidpad-closed-loop': skidpad_rc}
+                    gate_rcs = {'vehicle-state-lease': lease_rc, 'skidpad-closed-loop': skidpad_rc,
+                                'accel-finish': accel_rc, 'skidpad-finish': finish_rc}
                     for name, rc in gate_rcs.items():
                         gate = next(g for g in ledger['gates'] if g['name'] == name)
                         self.assertEqual((gate['hard'], gate['status'], gate['rc']),

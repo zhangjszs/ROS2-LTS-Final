@@ -137,16 +137,10 @@ if [ "${QUICK:-0}" != 1 ]; then
     run_gate fault-injection 1 bash scripts/fault_injection_smoke.sh
     # #50：MPC 持续拒解出口冒烟（两臂：注入必点亮+安全侧保持；默认参数必不点亮）。
     run_gate mpc-reject-smoke 1 bash -c 'bash scripts/mpc_reject_smoke.sh build/mpc_reject reject && bash scripts/mpc_reject_smoke.sh build/mpc_reject normal'
-    # #82：直线加速 **ROS 闭环**完赛（仲裁器链，两臂）：正样本需越线 + finish 恰好一次 +
-    # REQUEST 锁存停 + 停进缓冲区；ENABLE_FINISH_EVENT=0 时**必须非 0 退出**——这一臂把
-    # “靠看门狗/后门停车也能过”从门禁里排除掉，没有它整场门禁只是自证。
-    run_gate accel-finish 1 bash -c 'bash scripts/acceleration_finish_smoke.sh build/accel_finish positive && ! ENABLE_FINISH_EVENT=0 bash scripts/acceleration_finish_smoke.sh build/accel_finish negative'
-    # #91：八字绕环 **ROS 闭环**完赛（同一仲裁器链，两臂）：正样本需 #90 判据核 finish
-    # 恰好一次（绕满双圆经出场通道）+ REQUEST 锁存停 + 横向走廊 ≤1.0m + 末速 <0.1；
-    # REQUIRED_LAPS=3 时**必须非 0 退出**——车按赛程只绕 2 圈而判据按 3 圈计数永不满足，
-    # 这证明计圈真的在工作（不是“到点就 finish”）；负样本选圈数臂而非事件禁用臂，
-    # 与 accel 门禁的证伪维度互补。
-    run_gate skidpad-finish 1 bash -c 'bash scripts/skidpad_finish_smoke.sh build/skidpad_finish positive && ! REQUIRED_LAPS=3 bash scripts/skidpad_finish_smoke.sh build/skidpad_finish negative'
+    # #82/#91：同时验证新报告和退出码。无终点事件需观察到冲出缓冲区，
+    # 圈数不足需按序跑完整条参考线且没有完赛锁存。启动失败或断流不能充当负样本。
+    run_gate accel-finish 1 python3 scripts/finish_gate.py accel build/accel_finish
+    run_gate skidpad-finish 1 python3 scripts/finish_gate.py skidpad build/skidpad_finish
     # #92：真值完赛 (#91) 不变；另用在线感知→规划链检查带符号绕角与断链。
     run_gate skidpad-closed-loop 1 bash scripts/skidpad_closed_loop_gate.sh build/skidpad_closed_loop
 fi

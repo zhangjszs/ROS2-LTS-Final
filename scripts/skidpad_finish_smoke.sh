@@ -94,7 +94,10 @@ TRACK_CSV="$TRACKS_DIR/skidpad_track.csv"
 # ── 1) 完赛元数据来自 tracks.json（#90），不硬编码 9.125 / 2 ─────────────────────
 EXPORT_DIR="$OUT_DIR/tracks_export"
 mkdir -p "$EXPORT_DIR"
-ros2 run track_benchmark benchmark_runner --export-tracks "$EXPORT_DIR" >/dev/null 2>"$OUT_DIR/export.log"
+ros2 run track_benchmark benchmark_runner --export-tracks "$EXPORT_DIR" >/dev/null 2>"$OUT_DIR/export.log" || {
+    echo "FAIL: track export failed"
+    exit 2
+}
 [ -f "$EXPORT_DIR/tracks.json" ] || { echo "FAIL: 未能导出 tracks.json"; tail -5 "$OUT_DIR/export.log"; exit 1; }
 [ -f "$EXPORT_DIR/skidpad_centerline.csv" ] || { echo "FAIL: 未能导出 skidpad_centerline.csv（#90 中心线导出缺失）"; exit 1; }
 
@@ -119,6 +122,7 @@ if [ -z "${RCX:-}" ] || [ -z "${RADIUS:-}" ] || [ -z "${LAPS:-}" ]; then
     echo "FAIL: 元数据解析结果不完整：[$META_OUT]"
     exit 1
 fi
+TRACK_LAPS="$LAPS"
 # 负样本第二开关：REQUIRED_LAPS 覆盖元数据圈数（> 实际圈数 → 永不 finish）。
 if [ -n "$REQUIRED_LAPS" ]; then
     LAPS="$REQUIRED_LAPS"
@@ -218,7 +222,7 @@ echo "OK   $(echo "$EXPECT_NODES" | wc -w) 个节点进程已就绪，开始数�
 
 # ── 3) 数据面：内联 rclpy 单次发布参考线 + 观测并落盘判据 JSON ───────────────────
 python3 - "$EXPORT_DIR/skidpad_centerline.csv" "$OUT_DIR" "$LAPS" "$MAX_V" "$BUDGET_SEC" \
-    "$STOP_EPS" "$LATERAL_MAX" "$ENABLE_FINISH_EVENT" <<'PY'
+    "$STOP_EPS" "$LATERAL_MAX" "$ENABLE_FINISH_EVENT" "$TRACK_LAPS" <<'PY'
 import json
 import math
 import sys
@@ -239,6 +243,7 @@ speed_limit = float(sys.argv[4])
 budget, stop_eps = float(sys.argv[5]), float(sys.argv[6])
 lateral_max = float(sys.argv[7])
 expect_finish = sys.argv[8] == "1"
+track_laps = int(sys.argv[9])
 
 # 参考中心线（#90 导出，与生成器几何逐点一致）：349 点，进场(-15,0)→右圆×2→切点→左圆×2→出场(15,0)。
 pts = []
@@ -262,6 +267,7 @@ class Watch(Node):
         self.create_timer(0.5, self.tick)
 
         self.state_n = 0
+        self.matched = 0
         self.raw_path_n = 0
         self.pos = None
         self.v_last = 0.0
@@ -307,7 +313,12 @@ class Watch(Node):
     def on_state(self, m):
         self.state_n += 1
         x, y, v = m.car_state.x, m.car_state.y, m.v
+        if not all(map(math.isfinite, (x, y, v))):
+            raise ValueError("non-finite vehicle state")
         self.pos, self.v_last = (x, y), v
+        # 按参考线顺序匹配。切点重复出现，单看最近点或末端位置无法证明绕完两瓣。
+        while self.matched < len(pts) and math.dist(self.pos, pts[self.matched]) <= lateral_max:
+            self.matched += 1
         self.v_max = max(self.v_max, v)
         # 横向走廊：本拍到参考中心线的最近距离（O(349) 粗搜足够；门禁只取全程最大值）。
         dmin = min((x - px) ** 2 + (y - py) ** 2 for px, py in pts)
@@ -355,6 +366,11 @@ snap = {
     "schema": "fsac.skidpad_finish_smoke/v1",
     "enable_finish_event": expect_finish,
     "required_laps": required_laps,
+    "track_laps": track_laps,
+    "profiler_confirmed": w.confirmed,
+    "matched_reference_points": w.matched,
+    "reference_points": len(pts),
+    "stopped": abs(w.v_last) < stop_eps,
     "speed_limit_mps": speed_limit,
     "state_msgs": w.state_n,
     "raw_path_msgs": w.raw_path_n,
@@ -376,8 +392,6 @@ snap = {
     "wall_used_s": round(time.time() - t0, 1),
     "budget_s": budget,
 }
-with open(f"{out_dir}/skidpad_finish_report.json", "w") as f:
-    json.dump(snap, f, indent=2, sort_keys=True)
 print("判据快照：")
 for k, v in snap.items():
     print(f"  {k:<24}: {v}")
@@ -413,7 +427,8 @@ if expect_finish:
     if w.v_last >= stop_eps:
         fails.append(f"出场未停稳：末速度 v={w.v_last:.3f} >= eps={stop_eps} m/s")
 else:
-    # 负样本（ENABLE_FINISH_EVENT=0 或 REQUIRED_LAPS>2）：本门禁**必须非 0 退出**。
+    # 仅禁用事件源时进入此分支。圈数负样本仍启用事件源，按上面的正式判据判失败。
+    # 负样本（ENABLE_FINISH_EVENT=0）：本门禁**必须非 0 退出**。
     # 每一条都是"失败原因"，不是"征象确认"——把征象当通过会让负样本 rc=0（#82 踩过的坑）。
     if len(w.finish_events) != 0:
         fails.append(f"终点事件源已禁用却仍收到 {len(w.finish_events)} 次 finish（禁用开关无效）")
@@ -425,6 +440,9 @@ else:
     if w.final_state is not None and w.final_state.stop_kind == w.final_state.STOPKIND_REQUEST:
         fails.append("无 finish 事件却出现 REQUEST 锁存停：锁存停的来源不是完赛事件（判据存在后门）")
 
+# Write only after observation, shutdown and all assertions completed.
+with open(f"{out_dir}/skidpad_finish_report.json", "w") as f:
+    json.dump(snap, f, indent=2, sort_keys=True, allow_nan=False)
 if fails:
     print("SKIDPAD-FINISH SMOKE FAILED:")
     for f in fails:
@@ -433,6 +451,11 @@ if fails:
 print("数据面断言通过")
 PY
 rc=$?
+dead="$(probe_dead_nodes)"
+if [ -n "$dead" ]; then
+    echo "FAIL: nodes exited during skidpad observation: $dead" >&2
+    exit 2
+fi
 if [ "$rc" -ne 0 ]; then
     # #69：环境性失败与真失败必须可区分 —— 首行提示语。
     if [ "${PROBE_ENV_SUSPECT:-0}" = "1" ]; then
