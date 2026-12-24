@@ -133,7 +133,7 @@ MPC 的仿真入口见 [`mpc_controller/launch/`](src/control/mpc_controller/lau
 - **车辆与外参**：主系统的执行器基线位于 [`vehicle_calibration.yaml`](src/launch/huat_launch/config/vehicle_calibration.yaml)，传感器 TF 与输入话题由 [sensor stack](src/launch/huat_launch/launch/sensors/sensor_stack.launch.py) 参数控制。当前标定值是仿真基线，接车前需确认转向、油门、制动和超时接管行为。
 - **轨迹与速度**：[`HuatPathLimits`](src/common/common_msgs/msg/HuatPathLimits.msg) 使用 `path[]` 表达几何、`target_speeds[]` 表达目标速度；显式速度与路径等长，单位为 m/s，允许 `0` 表示停车。不要再把 `Point.z` 当作速度。
 - **坐标系与 QoS**：车辆状态、路径、停车及指令契约以 [INTERFACE_CONTRACT.md](docs/INTERFACE_CONTRACT.md) 为准，包括 `map` / `base_link`、源数据年龄与 `/system/stop` 的锁存语义。
-- **可选视觉**：需图像源、模型、推理依赖及相机–LiDAR 标定；Python 依赖见 [`requirements.txt`](src/vision_ros/requirements.txt)，模型路径见[权重说明](src/vision_ros/models/README.md)，颜色注入默认关闭。当前通用 [`vision.launch.py`](src/vision_ros/launch/vision.launch.py) 固定下发 `fallback_only` 后端，不能仅传入 `model_path` 就视为启用了 ONNX 推理；应核对实际节点参数与启动编排。
+- **可选视觉**：需图像源、模型、推理依赖及相机–LiDAR 标定；Python 依赖见 [`requirements.txt`](src/vision_ros/requirements.txt)；Jazzy / Ubuntu 24.04 使用 [`constraints-jazzy.txt`](src/vision_ros/constraints-jazzy.txt) 安装（`python -m pip install -r src/vision_ros/requirements.txt -c src/vision_ros/constraints-jazzy.txt`），避免未验证的 NumPy 2.x 与发行版原生 cv_bridge ABI 混用。其他 ROS 发行版需要单独验证。模型路径见[权重说明](src/vision_ros/models/README.md)，颜色注入默认关闭。当前通用 [`vision.launch.py`](src/vision_ros/launch/vision.launch.py) 固定下发 `fallback_only` 后端，不能仅传入 `model_path` 就视为启用了 ONNX 推理；应核对实际节点参数与启动编排。
 
 ## 开发与验证
 

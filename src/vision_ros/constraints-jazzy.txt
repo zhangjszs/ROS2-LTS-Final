@@ -1,0 +1,6 @@
+# Jazzy / Ubuntu 24.04 / CPython 3.12 compatibility candidate.
+# Keep NumPy 1.x until the native distro cv_bridge ABI has been verified for 2.x.
+# OpenCV 4.12+ requires NumPy 2.x on this Python version.
+numpy==1.26.4
+opencv-python==4.11.0.86
+onnxruntime==1.32.0

@@ -1,5 +1,6 @@
 # Python runtime dependencies for vision_ros
-# Install with: pip3 install -r requirements.txt
+# Jazzy (Ubuntu 24.04): pip install -r requirements.txt -c constraints-jazzy.txt
+# Other ROS distributions need their own validated constraints.
 
 onnxruntime>=1.15.0
 opencv-python>=4.5.0
