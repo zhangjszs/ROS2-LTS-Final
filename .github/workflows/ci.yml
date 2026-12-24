@@ -76,6 +76,10 @@ jobs:
         timeout-minutes: 1
         run: python3 -m unittest discover -s tests -p 'test_vehicle_state_replay_*.py'
 
+      - name: Finish control fixtures (no ROS)
+        timeout-minutes: 1
+        run: python3 -m unittest discover -s tests -p 'test_finish_gate.py'
+
       - name: Build (Release, C++20, mold + ccache, tests on)
         id: workspace-build
         run: |
@@ -165,16 +169,13 @@ jobs:
 
       # #91：八字绕环 ROS 闭环完赛（两臂，与 drive_gates 的 skidpad-finish 同判据）：
       # 正样本 = #90 判据核 finish 恰好一次 + REQUEST 锁存停 + 横向走廊 ≤1.0m；
-      # REQUIRED_LAPS=3 负样本必须非 0 退出（计圈真实工作，不是“到点就 finish”）。
+      # REQUIRED_LAPS=3 必须沿参考线跑完，且无 finish 和 REQUEST。缺失报告、断链或崩溃均判红。
       - name: Skidpad finish closed-loop smoke (#91, positive + falsifiable negative)
         timeout-minutes: 8
         run: |
           source "/opt/ros/${ROS_DISTRO}/setup.bash"
           source install/setup.bash
-          bash scripts/skidpad_finish_smoke.sh build/skidpad_finish_ci/positive
-          if REQUIRED_LAPS=3 bash scripts/skidpad_finish_smoke.sh build/skidpad_finish_ci/negative; then
-            echo "FAIL: REQUIRED_LAPS=3 负样本应非 0 退出（计圈判据未真正证伪）"; exit 1
-          fi
+          python3 scripts/finish_gate.py skidpad build/skidpad_finish_ci
 
       # #92: online planner data plane, using the same wrapper as drive_gates.
       - name: Skidpad online data plane (#92, positive + planner-disabled negative)
@@ -183,6 +184,13 @@ jobs:
           source "/opt/ros/${ROS_DISTRO}/setup.bash"
           source install/setup.bash
           bash scripts/skidpad_closed_loop_gate.sh build/skidpad_closed_loop_ci
+
+      - name: Acceleration finish closed-loop smoke (#82, positive + event-disabled negative)
+        timeout-minutes: 6
+        run: |
+          source "/opt/ros/${ROS_DISTRO}/setup.bash"
+          source install/setup.bash
+          python3 scripts/finish_gate.py accel build/accel_finish_ci
 
       - name: Upload benchmark results
         if: always()
@@ -197,6 +205,8 @@ jobs:
             build/vehicle_state_lease/*.json
             build/vehicle_state_lease_red_green/**/*.json
             build/vehicle_state_lease_red_green/**/*.log
+            build/*_finish_ci/*/*_finish_report.json
+            build/*_finish_ci/*/exit-code.txt
             build/skidpad_closed_loop_ci/**/*.json
             build/skidpad_closed_loop_ci/**/exit-code.txt
             build/skidpad_closed_loop_ci/*.console.log
