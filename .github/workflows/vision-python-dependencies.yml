@@ -35,10 +35,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ros-jazzy-cv-bridge python3-venv
-      - name: Verify wheel imports and distro cv_bridge ABI
+      - name: Check the constrained wheels without inherited ROS or distro packages
         run: |
+          venv="$RUNNER_TEMP/vision-deps"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -I -m pip install --only-binary=:all: -r src/vision_ros/requirements.txt -c src/vision_ros/constraints-jazzy.txt
+          "$venv/bin/python" -I -m pip check
+          "$venv/bin/python" -I src/vision_ros/test/verify_python_dependencies.py --packages-only
+      - name: Verify the same wheels against the distro cv_bridge ABI
+        run: |
+          # Expose apt packages only after checking the isolated dependency graph.
+          # Reconfigure the same venv without replacing its installed wheels.
+          venv="$RUNNER_TEMP/vision-deps"
+          python3 -m venv --without-pip --system-site-packages "$venv"
           source /opt/ros/jazzy/setup.bash
-          python3 -m venv --system-site-packages "$RUNNER_TEMP/vision-deps"
-          "$RUNNER_TEMP/vision-deps/bin/python" -m pip install --only-binary=:all: -r src/vision_ros/requirements.txt -c src/vision_ros/constraints-jazzy.txt
-          "$RUNNER_TEMP/vision-deps/bin/python" -m pip check
-          "$RUNNER_TEMP/vision-deps/bin/python" src/vision_ros/test/verify_python_dependencies.py
+          "$venv/bin/python" src/vision_ros/test/verify_python_dependencies.py
