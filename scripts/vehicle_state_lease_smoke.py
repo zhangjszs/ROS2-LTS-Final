@@ -10,6 +10,8 @@ import sys
 import time
 import traceback
 
+from lease_discovery import replacement_env, resolve_writers, sink_counts
+
 OUT = Path(sys.argv[1])
 OUT.mkdir(parents=True, exist_ok=True)
 try:
@@ -19,6 +21,7 @@ try:
     from diagnostic_msgs.msg import DiagnosticArray
     from geometry_msgs.msg import Point
     from rclpy.node import Node
+    from rclpy.utilities import get_rmw_implementation_identifier
     from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
     from rosgraph_msgs.msg import Clock
     from std_msgs.msg import String
@@ -246,7 +249,7 @@ class Harness(Node):
         self.sink_offset += len(complete) + len(sep)
 
     def arbiter_writers(self, active_name="command_arbiter_node", retired=None):
-        active, discovered_retired, graph = {}, {}, {}
+        graph = {}
         self.sink_poll()
         for topic in ("/vehicle_command", "/system/state"):
             endpoints = self.get_publishers_info_by_topic(topic)
@@ -255,37 +258,7 @@ class Harness(Node):
         if graph != self.last_sink_graph:
             self.record("arbiter_graph_snapshot", active_name=active_name, topics=graph)
             self.last_sink_graph = graph
-        graph_ready = True
-        for topic, endpoints in graph.items():
-            candidates = set()
-            pending = self.pending_replacement_gids.setdefault(topic, set())
-            unresolved_now = False
-            for endpoint in endpoints:
-                name, gid = endpoint["name"], endpoint["gid"]
-                assert gid and int(gid, 16) != 0, endpoint
-                if (retired is not None and name == "_NODE_NAME_UNKNOWN_"
-                        and endpoint["namespace"] == "_NODE_NAMESPACE_UNKNOWN_"
-                        and gid != retired[topic]):
-                    # Fast DDS may advertise the new endpoint before its ROS
-                    # name metadata. It is not ready until this same GID is named.
-                    pending.add(gid)
-                    unresolved_now = True
-                    continue
-                assert endpoint["namespace"] == "/", endpoint
-                if retired is not None and gid == retired[topic]:
-                    assert name == "command_arbiter_node", endpoint
-                    discovered_retired[topic] = gid
-                else:
-                    assert name == active_name, f"unexpected publisher on {topic}: {endpoint}"
-                    candidates.add(gid)
-            if retired is not None:
-                assert len(pending | candidates) <= 1, f"unexpected replacement writer GID(s) on {topic}"
-            if unresolved_now or len(candidates) != 1:
-                graph_ready = False
-            else:
-                assert pending <= candidates, f"unresolved previous candidate on {topic}"
-                active[topic] = next(iter(candidates))
-        return (active, discovered_retired) if graph_ready else None
+        return resolve_writers(graph, active_name, retired, self.pending_replacement_gids)
 
     def start(self, name, test_node_name=None):
         exe = {"monitor": "safety_monitor", "arbiter": "command_arbiter_node",
@@ -298,18 +271,22 @@ class Harness(Node):
                      "-p", "reset_stop_topic:=/system/reset_stop"]
         elif name == "arbiter":
             args += ["-p", "task.autostart:=false"]
+        child_env = None
         if test_node_name is not None:
             assert name == "arbiter"
+            child_env = replacement_env(get_rmw_implementation_identifier(), os.environ, Path.cwd())
             args += ["-r", f"__node:={test_node_name}"]
         log_path = OUT / f"{name}_{len(self.logs)}.log"
         if name == "sink":
             self.sink_log = log_path
         log = log_path.open("w")
         self.logs.append(log)
-        self.processes[name] = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        self.processes[name] = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
+                                                start_new_session=True, env=child_env)
         now_ns = time.time_ns()
         self.record("process_start", name=name, pid=self.processes[name].pid,
-                    wall_ns=now_ns, test_node_name=test_node_name)
+                    wall_ns=now_ns, test_node_name=test_node_name,
+                    graph_profile="ros_discovery_info_250ms" if child_env is not None else "inherited")
         return now_ns
 
     def kill(self, name):
@@ -500,9 +477,20 @@ def run(h):
         def replacement_writers():
             return h.arbiter_writers(active_name=replacement_name, retired=old)
 
-        h.wait(lambda: replacement_writers() is not None)
-        new_mapping = replacement_writers()
-        assert new_mapping is not None
+        # Preserve the 3 s predicate and its original failure. Nightly retains
+        # the console log even when it does not upload the nested timeline.
+        started = time.monotonic()
+        try:
+            h.wait(lambda: replacement_writers() is not None)
+            new_mapping = replacement_writers()
+            assert new_mapping is not None
+        finally:
+            elapsed = time.monotonic() - started
+            evidence = dict(elapsed_sec=elapsed, graph=h.last_sink_graph,
+                            graph_profile=h.timeline[spawn_index]["graph_profile"],
+                            consumed_by_gid=sink_counts(h.sink_rows, spawned_ns))
+            h.record("replacement_discovery", **evidence)
+            print("Replacement discovery: " + json.dumps(evidence), flush=True)
         new, discovered_retired = new_mapping
         h.wait(lambda: both_topics(consumed(new, spawned_ns)))
         h.record("arbiter_writers_ready", writers=new, discovered_retired_writers=discovered_retired,

@@ -2,6 +2,8 @@
 # #107：仅软件的双租约/恢复/最终出口故障注入；隔离 DDS 域，不接硬件。
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Check the same discovery predicate and XML scope before creating any ROS processes.
+python3 -m unittest discover -s "$SCRIPT_DIR/../tests" -p 'test_lease_discovery.py'
 OUT="${1:-build/vehicle_state_lease}"
 mkdir -p "$OUT"
 export ROS_LOCALHOST_ONLY=1

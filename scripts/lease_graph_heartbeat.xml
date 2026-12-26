@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <publisher profile_name="ros_discovery_info" is_default_profile="false">
+    <times>
+      <heartbeatPeriod><sec>0</sec><nanosec>250000000</nanosec></heartbeatPeriod>
+    </times>
+  </publisher>
+</profiles>
