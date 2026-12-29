@@ -98,6 +98,8 @@ class ConeVisualizer {
         node_->get_parameter("cone_map_topic", cone_map_topic);
         node_->get_parameter("cone_cluster_topic", cone_cluster_topic);
         node_->get_parameter("cone_marker_topic", cone_marker_topic);
+        // 默认构造的 Time 是系统时钟；use_sim_time 下必须先绑到节点时钟。
+        last_cluster_time_ = node_->now();
 
         // 从参数映射颜色（默认：FSSIM 约定）
         std::vector<double> c;

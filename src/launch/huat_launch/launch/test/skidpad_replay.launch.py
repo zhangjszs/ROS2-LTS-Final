@@ -28,7 +28,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, SetLaunchConfiguration
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
+from launch_ros.actions import SetParameter
 from ament_index_python.packages import get_package_share_directory
 
 
@@ -43,6 +43,11 @@ def generate_launch_description():
         'vehicle_command_topic',
         default_value='/debug/replay/vehicle_command',
         description='Vehicle command topic (remapped to debug)',
+    )
+    use_sim_time_arg = DeclareLaunchArgument(
+        'use_sim_time',
+        default_value='true',
+        description='Replay uses bag /clock, matching the ROS1 replay launch',
     )
 
     # Skidpad run launch (with velodyne driver disabled)
@@ -64,8 +69,9 @@ def generate_launch_description():
     # Rosbag playback with clock
     rosbag_play_cmd = ExecuteProcess(
         cmd=[
-            'ros2', 'bag', 'play', '--clock',
+            'ros2', 'bag', 'play',
             LaunchConfiguration('bag'),
+            '--clock',
         ],
         output='screen',
     )
@@ -73,6 +79,8 @@ def generate_launch_description():
     return LaunchDescription([
         bag_arg,
         vehicle_command_topic_arg,
+        use_sim_time_arg,
+        SetParameter(name='use_sim_time', value=LaunchConfiguration('use_sim_time')),
         skidpad_run_launch,
         rosbag_play_cmd,
     ])

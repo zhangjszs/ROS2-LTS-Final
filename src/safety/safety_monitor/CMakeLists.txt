@@ -49,6 +49,10 @@ install(TARGETS
   DESTINATION lib/${PROJECT_NAME}
 )
 
+install(DIRECTORY config/
+  DESTINATION share/${PROJECT_NAME}/config
+)
+
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   # #107: isolated subscriber-only measurement sink; not installed in production builds.

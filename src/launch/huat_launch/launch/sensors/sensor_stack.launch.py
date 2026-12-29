@@ -152,19 +152,15 @@ def generate_launch_description():
     )
 
     # INS relay: raw INS -> standardized namespace
-    # ROS2 topic_tools provides relay functionality
+    # Jazzy topic_tools 的可执行文件是 relay，输入输出话题走参数而不是位置参数。
     ins_relay_node = Node(
         package='topic_tools',
-        executable='relay_node',
+        executable='relay',
         name='ins_relay',
-        arguments=[
-            LaunchConfiguration('raw_ins_topic'),
-            LaunchConfiguration('standardized_ins_topic'),
-        ],
-        remappings=[
-            (LaunchConfiguration('raw_ins_topic'), LaunchConfiguration('raw_ins_topic')),
-            (LaunchConfiguration('standardized_ins_topic'), LaunchConfiguration('standardized_ins_topic')),
-        ],
+        parameters=[{
+            'input_topic': LaunchConfiguration('raw_ins_topic'),
+            'output_topic': LaunchConfiguration('standardized_ins_topic'),
+        }],
     )
 
     # LiDAR cluster (component)
