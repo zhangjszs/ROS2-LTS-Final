@@ -45,10 +45,12 @@ def generate_launch_description():
         default_value='/planning/track/pathlimits',
         description='Output path limits topic',
     )
-    stop_topic_arg = DeclareLaunchArgument(
-        'stop_topic',
+    # 不能叫 stop_topic：IncludeLaunchDescription 会把同名参数写回父 launch，
+    # 把 track_run 里纯追踪的 /system/stop 改成规划器停车请求。
+    planner_stop_topic_arg = DeclareLaunchArgument(
+        'planner_stop_topic',
         default_value='/planning/track/stop_request',
-        description='Stop request topic',
+        description='Urinay stop request topic',
     )
 
     # Urinay config
@@ -71,7 +73,7 @@ def generate_launch_description():
                 'input_cones_topic': LaunchConfiguration('input_cones_topic'),
                 'input_pose_topic': LaunchConfiguration('input_pose_topic'),
                 'output_topic': LaunchConfiguration('output_topic'),
-                'stop_topic': LaunchConfiguration('stop_topic'),
+                'stop_topic': LaunchConfiguration('planner_stop_topic'),
             },
         ],
     )
@@ -80,6 +82,6 @@ def generate_launch_description():
         input_cones_topic_arg,
         input_pose_topic_arg,
         output_topic_arg,
-        stop_topic_arg,
+        planner_stop_topic_arg,
         urinay_node,
     ])

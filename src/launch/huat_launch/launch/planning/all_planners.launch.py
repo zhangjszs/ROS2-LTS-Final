@@ -120,7 +120,7 @@ def generate_launch_description():
             'input_cones_topic': LaunchConfiguration('fused_cones_topic'),
             'input_pose_topic': LaunchConfiguration('vehicle_state_topic'),
             'output_topic': LaunchConfiguration('track_pathlimits_topic'),
-            'stop_topic': LaunchConfiguration('track_stop_request_topic'),
+            'planner_stop_topic': LaunchConfiguration('track_stop_request_topic'),
         }.items(),
     )
 
