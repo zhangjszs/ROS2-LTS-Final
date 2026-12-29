@@ -11,7 +11,7 @@
 #include "straight_line_geom.h"
 
 StraightLinePlannerNode::StraightLinePlannerNode(rclcpp::Node::SharedPtr node)
-    : node_(node), has_last_valid_(false), empty_count_(0) {
+    : node_(node), empty_count_(0) {
     node_->declare_parameter<int>("road_type", 2);
     node_->get_parameter("road_type", road_type_);
     node_->declare_parameter<std::string>("input_cone_map_topic", "/sensors/cones/fused");
@@ -27,6 +27,14 @@ StraightLinePlannerNode::StraightLinePlannerNode(rclcpp::Node::SharedPtr node)
     node_->get_parameter("max_path_reuse_age_sec", max_path_reuse_age_sec_);
     if (!std::isfinite(max_path_reuse_age_sec_) || max_path_reuse_age_sec_ <= 0.0)
         max_path_reuse_age_sec_ = 0.5;
+    node_->declare_parameter<double>("state_timeout", 0.3);
+    node_->get_parameter("state_timeout", state_timeout_sec_);
+    if (!std::isfinite(state_timeout_sec_) || state_timeout_sec_ <= 0.0)
+        state_timeout_sec_ = 0.3;
+    node_->declare_parameter<double>("max_future_skew", 0.1);
+    node_->get_parameter("max_future_skew", max_future_skew_sec_);
+    if (!std::isfinite(max_future_skew_sec_) || max_future_skew_sec_ < 0.0)
+        max_future_skew_sec_ = 0.1;
     node_->declare_parameter<double>("path_station_spacing", 0.5);
     node_->get_parameter("path_station_spacing", path_station_spacing_);
     node_->declare_parameter<double>("path_lookahead_distance", 30.0);
@@ -118,11 +126,40 @@ geometry_msgs::msg::Point StraightLinePlannerNode::MakePoint(double x, double y,
 }
 
 void StraightLinePlannerNode::PublishEmptyPathLimits() {
+    if (!has_map_stamp_)
+        return;
     common_msgs::msg::HuatPathLimits msg;
-    msg.header.stamp = node_->now();
+    msg.header.stamp = last_map_stamp_;
     msg.header.frame_id = "base_link";
     msg.replan = false;
     path_limits_pub_->publish(msg);
+}
+
+bool StraightLinePlannerNode::StateFresh(const rclcpp::Time& now) const {
+    if (!has_car_state_ || !has_state_stamp_ || now < last_state_arrival_)
+        return false;
+    const double source_age = (now - last_state_stamp_).seconds();
+    const double arrival_age = (now - last_state_arrival_).seconds();
+    return source_age >= -max_future_skew_sec_ && source_age <= state_timeout_sec_ && arrival_age <= state_timeout_sec_;
+}
+
+bool StraightLinePlannerNode::MapStampAcceptable(const rclcpp::Time& stamp, const rclcpp::Time& now) const {
+    if (stamp.nanoseconds() == 0)
+        return false;
+    const double age = (now - stamp).seconds();
+    if (age < -max_future_skew_sec_ || age > max_path_reuse_age_sec_)
+        return false;
+    if (has_map_stamp_ && stamp <= last_map_stamp_)
+        return false;
+    return true;
+}
+
+void StraightLinePlannerNode::ProjectCone(common_msgs::msg::HuatCone& cone) const {
+    double base_x = 0.0, base_y = 0.0;
+    GlobalDeltaToBaseLink(cone.position_global.x - car_x_, cone.position_global.y - car_y_, car_theta_, &base_x,
+                          &base_y);
+    cone.position_base_link.x = static_cast<float>(base_x);
+    cone.position_base_link.y = static_cast<float>(base_y);
 }
 
 bool StraightLinePlannerNode::IsBoundaryPlausible(const DetectedBoundaries& b) const {
@@ -157,8 +194,9 @@ bool StraightLinePlannerNode::IsBoundaryPlausible(const DetectedBoundaries& b) c
 
 void StraightLinePlannerNode::BuildPathLimits(const DetectedBoundaries& boundaries,
                                               const std::vector<common_msgs::msg::HuatCone>& cones, double lookahead,
+                                              const rclcpp::Time& observation_stamp,
                                               common_msgs::msg::HuatPathLimits& out) {
-    out.header.stamp = node_->now();
+    out.header.stamp = observation_stamp;
     out.header.frame_id = "base_link";
 
     double x_start = 0.0;
@@ -205,11 +243,70 @@ void StraightLinePlannerNode::BuildPathLimits(const DetectedBoundaries& boundari
     out.replan = true;
 }
 
-bool StraightLinePlannerNode::CanReuseLastPath() const {
-    if (!has_last_valid_)
+bool StraightLinePlannerNode::CanReuseLastPath(const rclcpp::Time& now) const {
+    if (!has_last_valid_ || last_path_global_.empty() || now < last_arrival_stamp_)
         return false;
-    const double age = (node_->now() - last_fresh_path_time_).seconds();
-    return std::isfinite(age) && age >= 0.0 && age <= max_path_reuse_age_sec_;
+    const double observation_age = (now - last_observation_stamp_).seconds();
+    const double arrival_age = (now - last_arrival_stamp_).seconds();
+    return std::isfinite(observation_age) && observation_age >= -max_future_skew_sec_ &&
+           observation_age <= max_path_reuse_age_sec_ && arrival_age <= max_path_reuse_age_sec_;
+}
+
+bool StraightLinePlannerNode::StoreValidPath(const common_msgs::msg::HuatPathLimits& path,
+                                             const rclcpp::Time& observation_stamp, const rclcpp::Time& arrival_stamp) {
+    std::lock_guard<std::mutex> lock(car_state_mutex_);
+    if (path.path.empty() || !has_car_state_)
+        return false;
+    const double age = (arrival_stamp - observation_stamp).seconds();
+    if (!std::isfinite(age) || age > max_path_reuse_age_sec_ || age < -max_future_skew_sec_)
+        return false;
+    if (has_last_valid_ && observation_stamp <= last_observation_stamp_)
+        return false;
+    const double cos_theta = std::cos(car_theta_);
+    const double sin_theta = std::sin(car_theta_);
+    last_path_global_.clear();
+    last_path_global_.reserve(path.path.size());
+    for (const auto& point : path.path) {
+        if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
+            last_path_global_.clear();
+            return false;
+        }
+        last_path_global_.push_back(MakePoint(car_x_ + cos_theta * point.x - sin_theta * point.y,
+                                              car_y_ + sin_theta * point.x + cos_theta * point.y, 0.0));
+    }
+    last_observation_stamp_ = observation_stamp;
+    last_arrival_stamp_ = arrival_stamp;
+    has_last_valid_ = true;
+    return true;
+}
+
+void StraightLinePlannerNode::PublishReusedPath() {
+    const rclcpp::Time now = node_->now();
+    if (!CanReuseLastPath(now) || !StateFresh(now)) {
+        has_last_valid_ = false;
+        last_path_global_.clear();
+        PublishEmptyPathLimits();
+        return;
+    }
+    double x = 0.0, y = 0.0, theta = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(car_state_mutex_);
+        x = car_x_;
+        y = car_y_;
+        theta = car_theta_;
+    }
+    const double cos_theta = std::cos(theta);
+    const double sin_theta = std::sin(theta);
+    common_msgs::msg::HuatPathLimits path;
+    path.header.stamp = last_observation_stamp_;
+    path.header.frame_id = "base_link";
+    path.replan = false;
+    for (const auto& point : last_path_global_) {
+        const double dx = point.x - x;
+        const double dy = point.y - y;
+        path.path.push_back(MakePoint(cos_theta * dx + sin_theta * dy, -sin_theta * dx + cos_theta * dy, 0.0));
+    }
+    path_limits_pub_->publish(path);
 }
 
 void StraightLinePlannerNode::TrimConeAccumulator(const rclcpp::Time& now) {
@@ -221,141 +318,101 @@ void StraightLinePlannerNode::TrimConeAccumulator(const rclcpp::Time& now) {
     }
 }
 
-bool StraightLinePlannerNode::HandleDegradedBoundaries(const DetectedBoundaries& boundaries,
-                                                       const std::vector<common_msgs::msg::HuatCone>& cones) {
-    bool left_held = boundaries.left.valid;
-    bool right_held = boundaries.right.valid;
-    if (!left_held && !right_held) {
-        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
-                             "[straight_line_planner] Boundaries not plausible (left valid=%d slope=%.3f int=%.3f, "
-                             "right valid=%d slope=%.3f int=%.3f)",
-                             left_held, boundaries.left.slope, boundaries.left.intercept, right_held,
-                             boundaries.right.slope, boundaries.right.intercept);
-        if (CanReuseLastPath()) {
-            last_valid_path_limits_.header.stamp = node_->now();
-            path_limits_pub_->publish(last_valid_path_limits_);
-        } else {
-            PublishEmptyPathLimits();
-        }
-        return false;
-    }
-
-    DetectedBoundaries degraded;
-    const char* mode_str;
-    if (left_held && right_held) {
-        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
-                             "[straight_line_planner] Width check failed: left_int=%.3f right_int=%.3f "
-                             "left_slope=%.3f right_slope=%.3f — holding last valid path",
-                             boundaries.left.intercept, boundaries.right.intercept, boundaries.left.slope,
-                             boundaries.right.slope);
-        if (CanReuseLastPath()) {
-            last_valid_path_limits_.header.stamp = node_->now();
-            path_limits_pub_->publish(last_valid_path_limits_);
-        } else {
-            PublishEmptyPathLimits();
-        }
-        return false;
-    } else if (left_held) {
-        degraded.left = boundaries.left;
-        degraded.success = true;
-        mode_str = "left-only";
-    } else {
-        degraded.right = boundaries.right;
-        degraded.success = true;
-        mode_str = "right-only";
-    }
-    RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
-                         "[straight_line_planner] Graceful degradation: %s (lookahead=%.1fm)", mode_str,
-                         single_side_lookahead_distance_);
-
-    common_msgs::msg::HuatPathLimits path_limits;
-    BuildPathLimits(degraded, cones, single_side_lookahead_distance_, path_limits);
-    path_limits_pub_->publish(path_limits);
-    last_valid_path_limits_ = path_limits;
-    last_fresh_path_time_ = node_->now();
-    has_last_valid_ = true;
-    return true;
-}
-
 void StraightLinePlannerNode::OnCarStateMessage(const common_msgs::msg::HuatCarstate::ConstSharedPtr& msg) {
+    const rclcpp::Time now = node_->now();
+    const rclcpp::Time stamp(msg->header.stamp);
+    if (!std::isfinite(msg->car_state.x) || !std::isfinite(msg->car_state.y) || !std::isfinite(msg->car_state.theta) ||
+        !std::isfinite(msg->v))
+        return;
+    const double age = (now - stamp).seconds();
+    if (stamp.nanoseconds() == 0 || age < -max_future_skew_sec_ || age > state_timeout_sec_)
+        return;
+    if (has_state_stamp_ && stamp <= last_state_stamp_)
+        return;
     std::lock_guard<std::mutex> lock(car_state_mutex_);
     car_x_ = msg->car_state.x;
     car_y_ = msg->car_state.y;
     car_theta_ = msg->car_state.theta;
     has_car_state_ = true;
-}
-
-std::vector<common_msgs::msg::HuatCone> StraightLinePlannerNode::AccumulatedConesInBaseLink() const {
-    double x, y, theta;
-    bool has_state;
-    {
-        std::lock_guard<std::mutex> lock(car_state_mutex_);
-        x = car_x_;
-        y = car_y_;
-        theta = car_theta_;
-        has_state = has_car_state_;
-    }
-    std::vector<common_msgs::msg::HuatCone> out;
-    out.reserve(cone_accumulator_.size());
-    for (const auto& entry : cone_accumulator_) {
-        common_msgs::msg::HuatCone cone = entry.cone;
-        if (has_state) {
-            const double dx = cone.position_global.x - x;
-            const double dy = cone.position_global.y - y;
-            double bx = 0.0, by = 0.0;
-            GlobalDeltaToBaseLink(dx, dy, theta, &bx, &by);
-            cone.position_base_link.x = static_cast<float>(bx);
-            cone.position_base_link.y = static_cast<float>(by);
-        }
-        out.push_back(cone);
-    }
-    return out;
+    last_state_stamp_ = stamp;
+    last_state_arrival_ = now;
+    has_state_stamp_ = true;
 }
 
 void StraightLinePlannerNode::OnConeMapMessage(const common_msgs::msg::HuatMap::ConstSharedPtr& msg) {
     if (road_type_ != 2)
         return;
+    const rclcpp::Time now = node_->now();
+    const rclcpp::Time map_stamp(msg->header.stamp);
+    if (!StateFresh(now)) {
+        has_last_valid_ = false;
+        last_path_global_.clear();
+        PublishEmptyPathLimits();
+        return;
+    }
+    if (!MapStampAcceptable(map_stamp, now)) {
+        PublishReusedPath();
+        return;
+    }
+    last_map_stamp_ = map_stamp;
+    has_map_stamp_ = true;
 
     if (msg->cone.empty()) {
         ++empty_count_;
         if (empty_count_ == max_empty_messages_ + 1)
             RCLCPP_WARN(node_->get_logger(), "[straight_line_planner] Empty cone map for %d consecutive messages",
                         empty_count_);
-        if (empty_count_ <= max_empty_messages_ && CanReuseLastPath()) {
-            last_valid_path_limits_.header.stamp = node_->now();
-            path_limits_pub_->publish(last_valid_path_limits_);
-        } else {
-            PublishEmptyPathLimits();
-        }
+        line_detector_->Detect({});
+        PublishReusedPath();
         return;
     }
     empty_count_ = 0;
+    if (!CanReuseLastPath(now))
+        line_detector_->Reset();
 
-    rclcpp::Time now = node_->now();
-    for (const auto& c : msg->cone)
-        cone_accumulator_.push_back({c, now});
-    TrimConeAccumulator(now);
+    std::vector<common_msgs::msg::HuatCone> current;
+    std::vector<common_msgs::msg::HuatCone> accumulated;
+    {
+        std::lock_guard<std::mutex> lock(car_state_mutex_);
+        for (auto cone : msg->cone) {
+            const rclcpp::Time cone_stamp(cone.header.stamp);
+            const bool current_observation = cone_stamp.nanoseconds() == 0 || cone_stamp == map_stamp;
+            if (!current_observation || !std::isfinite(cone.position_global.x) || !std::isfinite(cone.position_global.y))
+                continue;
+            ProjectCone(cone);
+            current.push_back(cone);
+            const auto prior = std::find_if(cone_accumulator_.begin(), cone_accumulator_.end(),
+                                            [&](const ConeEntry& entry) { return entry.cone.id == cone.id; });
+            if (prior != cone_accumulator_.end())
+                cone_accumulator_.erase(prior);
+            cone_accumulator_.push_back({cone, map_stamp});
+        }
+        TrimConeAccumulator(map_stamp);
+        for (auto entry : cone_accumulator_) {
+            ProjectCone(entry.cone);
+            accumulated.push_back(entry.cone);
+        }
+    }
 
-    std::vector<common_msgs::msg::HuatCone> accumulated_cones = AccumulatedConesInBaseLink();
-    RCLCPP_DEBUG(node_->get_logger(), "[straight_line_planner] Received %zu cones, accumulated %zu", msg->cone.size(),
-                 accumulated_cones.size());
-
-    DetectedBoundaries boundaries = line_detector_->Detect(accumulated_cones);
-    bool plausible = IsBoundaryPlausible(boundaries);
-    // #22：单侧可用性判定收敛到 slp_core::IsSingleSideUsable（纯 std）。
+    DetectedBoundaries boundaries = line_detector_->Detect(accumulated, &current);
+    // 时序保持不能单独生成一条新路径。没有本帧观测的一侧直接视为无效。
+    if (!boundaries.left_observed)
+        boundaries.left = LineParams();
+    if (!boundaries.right_observed)
+        boundaries.right = LineParams();
+    const bool plausible = IsBoundaryPlausible(boundaries);
     const bool single_side_ok =
         slp_core::IsSingleSideUsable(boundaries.left, boundaries.right, plausibility_max_abs_slope_);
-
     if (!plausible && !single_side_ok) {
-        HandleDegradedBoundaries(boundaries, msg->cone);
+        PublishReusedPath();
         return;
     }
 
     common_msgs::msg::HuatPathLimits path_limits;
-    BuildPathLimits(boundaries, msg->cone, plausible ? path_lookahead_distance_ : single_side_lookahead_distance_,
+    BuildPathLimits(boundaries, current, plausible ? path_lookahead_distance_ : single_side_lookahead_distance_, map_stamp,
                     path_limits);
-    path_limits_pub_->publish(path_limits);
-    last_valid_path_limits_ = path_limits;
-    last_fresh_path_time_ = node_->now();
-    has_last_valid_ = true;
+    if (StoreValidPath(path_limits, map_stamp, node_->now()))
+        path_limits_pub_->publish(path_limits);
+    else
+        PublishReusedPath();
 }

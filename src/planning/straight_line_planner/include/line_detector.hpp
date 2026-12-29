@@ -14,7 +14,9 @@ class LineDetector {
    public:
     explicit LineDetector(const LineDetectorConfig& cfg);
 
-    DetectedBoundaries Detect(const std::vector<common_msgs::msg::HuatCone>& cones);
+    DetectedBoundaries Detect(const std::vector<common_msgs::msg::HuatCone>& cones,
+                              const std::vector<common_msgs::msg::HuatCone>* current_cones = nullptr);
+    void Reset();
 
     void ClusterCones(const std::vector<common_msgs::msg::HuatCone>& cones,
                       std::vector<common_msgs::msg::HuatCone>& left, std::vector<common_msgs::msg::HuatCone>& right);
@@ -29,7 +31,7 @@ class LineDetector {
     static double PointToLineDistance(const geometry_msgs::msg::Point32& p, double m, double b);
 
     LineParams ApplyTemporalFilter(const LineParams& current, LineParams& prev, bool& has_prev, int& prev_age,
-                                   const char* side_name);
+                                   const char* side_name, bool* held);
 
     LineDetectorConfig cfg_;
 

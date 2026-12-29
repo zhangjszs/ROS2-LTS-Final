@@ -111,6 +111,18 @@ void PurePursuitController::OnPathLimitsMessage(const common_msgs::msg::HuatPath
         RCLCPP_WARN(node_->get_logger(), "[pure_pursuit] Vehicle state not received");
         return;
     }
+    const rclcpp::Time now = node_->now();
+    const rclcpp::Time stamp(msgs->header.stamp);
+    double stamp_age = (now - stamp).seconds();
+    const bool stamp_usable = stamp.nanoseconds() != 0 && stamp_age <= params_.safety.path_timeout && stamp_age >= -0.1;
+    const bool duplicate_reuse = has_path_stamp_ && stamp == last_path_stamp_ && !msgs->replan &&
+                                 pp_math::isBaseLinkFrame(msgs->header.frame_id) && !refx_.empty();
+    const bool stamp_advances = !has_path_stamp_ || stamp > last_path_stamp_;
+    if (!stamp_usable || (!stamp_advances && !duplicate_reuse)) {
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+                             "[pure_pursuit] Rejecting path stamp age=%.3f replan=%d", stamp_age, msgs->replan ? 1 : 0);
+        return;
+    }
     if (msgs->path.empty()) {
         RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
                              "[pure_pursuit] Received empty path, clearing reference");
@@ -119,6 +131,8 @@ void PurePursuitController::OnPathLimitsMessage(const common_msgs::msg::HuatPath
         ref_speeds_.clear();
         has_explicit_speeds_ = false;
         last_goal_idx_ = -1;
+        last_path_stamp_ = stamp;
+        has_path_stamp_ = true;
         return;
     }
     bool geometry_ok = msgs->path.size() >= 2 && common_msgs::contract::isFrameSupported(msgs->header.frame_id);
@@ -142,6 +156,10 @@ void PurePursuitController::OnPathLimitsMessage(const common_msgs::msg::HuatPath
     }
     path_in_base_link_ = pp_math::isBaseLinkFrame(msgs->header.frame_id);
     has_received_path_ = true;
+    if (!duplicate_reuse) {
+        last_path_stamp_ = stamp;
+        has_path_stamp_ = true;
+    }
     refx_.clear();
     refy_.clear();
     ref_speeds_.clear();
@@ -162,9 +180,8 @@ void PurePursuitController::OnPathLimitsMessage(const common_msgs::msg::HuatPath
     path_mode_++;
     RCLCPP_DEBUG(node_->get_logger(), "[pure_pursuit] Received path with %zu points", msgs->path.size());
 
-    rclcpp::Time now = node_->now();
     last_path_time_ = now;
-    double stamp_age = (now - msgs->header.stamp).seconds();
+    stamp_age = (now - msgs->header.stamp).seconds();
     // issue #12：回放识别由显式参数控制；<0 为严格模式（取消 10s 猜测，一律按真实延迟判定）
     const double replay_gap = params_.safety.path_replay_stamp_gap_sec;
     if (replay_gap >= 0.0 && stamp_age > replay_gap) {
@@ -214,10 +231,20 @@ void PurePursuitController::OnCarStateMessage(const common_msgs::msg::HuatCarsta
     this->localTf_ = this->localTf_.inverse();
     this->localTfValid_ = true;
 
+    const rclcpp::Time state_stamp(msgs->header.stamp);
+    const double state_age = (node_->now() - state_stamp).seconds();
+    if (state_stamp.nanoseconds() == 0 || state_age > params_.safety.state_timeout || state_age < -0.1 ||
+        (has_state_stamp_ && state_stamp <= last_state_stamp_)) {
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+                             "[pure_pursuit] Rejecting vehicle state stamp age=%.3f", state_age);
+        return;
+    }
     current_x_ = msgs->car_state.x;
     current_y_ = msgs->car_state.y;
     current_speed_ = msgs->v;
     last_state_time_ = node_->now();
+    last_state_stamp_ = state_stamp;
+    has_state_stamp_ = true;
     has_received_state_ = true;
     RCLCPP_DEBUG(node_->get_logger(), "[pure_pursuit] Current position: x=%f y=%f", current_x_, current_y_);
 }

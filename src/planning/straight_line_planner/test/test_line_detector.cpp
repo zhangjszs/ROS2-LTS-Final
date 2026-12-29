@@ -7,8 +7,9 @@
 #include "line_detector.hpp"
 #include "straight_line_geom.h"
 
-static common_msgs::msg::HuatCone MakeCone(double x, double y) {
+static common_msgs::msg::HuatCone MakeCone(double x, double y, uint32_t id = 0) {
     common_msgs::msg::HuatCone c;
+    c.id = id;
     c.position_base_link.x = x;
     c.position_base_link.y = y;
     return c;
@@ -46,8 +47,8 @@ TEST(LineDetector, ParallelConesFitBothSides) {
     LineDetector detector(cfg);
     std::vector<common_msgs::msg::HuatCone> cones;
     for (int i = 1; i <= 6; ++i) {
-        cones.push_back(MakeCone(static_cast<double>(i), -1.5));
-        cones.push_back(MakeCone(static_cast<double>(i), 1.5));
+        cones.push_back(MakeCone(static_cast<double>(i), -1.5, static_cast<uint32_t>(i)));
+        cones.push_back(MakeCone(static_cast<double>(i), 1.5, static_cast<uint32_t>(10 + i)));
     }
     DetectedBoundaries b = detector.Detect(cones);
     EXPECT_TRUE(b.success);
@@ -66,7 +67,7 @@ TEST(LineDetector, OneSidedDoesNotReportSuccess) {
     LineDetector detector(cfg);
     std::vector<common_msgs::msg::HuatCone> cones;
     for (int i = 1; i <= 6; ++i)
-        cones.push_back(MakeCone(static_cast<double>(i), -1.5));
+        cones.push_back(MakeCone(static_cast<double>(i), -1.5, static_cast<uint32_t>(i)));
     DetectedBoundaries b = detector.Detect(cones);
     EXPECT_FALSE(b.success);
     EXPECT_TRUE(b.left.valid);
@@ -78,9 +79,9 @@ TEST(LineDetector, ClusterConesWithRanges) {
     cfg.center_margin = 0.3;
     LineDetector detector(cfg);
 
-    std::vector<common_msgs::msg::HuatCone> cones = {MakeCone(2.0, -1.8), MakeCone(3.0, 1.2),
-                                                     MakeCone(1.0, 0.0),  // near center
-                                                     MakeCone(4.0, -1.5), MakeCone(5.0, 1.6)};
+    std::vector<common_msgs::msg::HuatCone> cones = {MakeCone(2.0, -1.8, 1), MakeCone(3.0, 1.2, 2),
+                                                     MakeCone(1.0, 0.0, 3),  // near center
+                                                     MakeCone(4.0, -1.5, 4), MakeCone(5.0, 1.6, 5)};
 
     std::vector<common_msgs::msg::HuatCone> left, right;
     detector.ClusterCones(cones, left, right);

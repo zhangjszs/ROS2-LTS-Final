@@ -120,6 +120,13 @@ TEST(LineFitCoreTest, DegenerateGeometryHandling) {
     EXPECT_FALSE(slp_core::IsLineGoodCore(slp_core::LineParams(0.0, 0.0),
                                           std::span<const slp_core::Point2D>{normal_pts}, cfg.ransac_inlier_threshold,
                                           cfg));
+
+    // 内点挤在很短的 x 跨度内，不能当成一条可用边界。
+    cfg.ransac_inlier_threshold = 0.3;
+    cfg.ransac_min_x_spread = 0.5;
+    std::vector<slp_core::Point2D> tight{{1.00, 1.0}, {1.05, 1.0}, {1.10, 1.0}};
+    EXPECT_FALSE(slp_core::IsLineGoodCore(slp_core::LineParams(0.0, 1.0), std::span<const slp_core::Point2D>{tight}, 0.3,
+                                          cfg));
 }
 
 // ── 3. 参数守卫与可证伪性（Hough 参数防 UB）─────────────────────────────────

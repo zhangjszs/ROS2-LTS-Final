@@ -36,6 +36,10 @@ struct DetectedBoundaries {
     LineParams left;
     LineParams right;
     bool success{false};
+    bool left_observed{false};
+    bool right_observed{false};
+    bool left_held{false};
+    bool right_held{false};
     auto operator<=>(const DetectedBoundaries&) const = default;
 };
 
@@ -152,9 +156,18 @@ inline bool IsLineGoodCore(const LineParams& line, std::span<const P> cones, dou
                            const LineDetectorConfig& cfg) {
     if (!line.valid || cones.empty())
         return false;
-    auto inliers = std::ranges::count_if(
-        cones, [thresh, &line](const P& c) { return PointToLineDistanceCore(c, line.slope, line.intercept) < thresh; });
-    if (inliers < cfg.ransac_min_inliers)
+    int inliers = 0;
+    double min_x = std::numeric_limits<double>::infinity();
+    double max_x = -min_x;
+    for (const auto& cone : cones) {
+        if (PointToLineDistanceCore(cone, line.slope, line.intercept) < thresh) {
+            ++inliers;
+            min_x = std::min(min_x, GetX(cone));
+            max_x = std::max(max_x, GetX(cone));
+        }
+    }
+    // 与团队 ROS1 21480d3 一致：内点还要在 x 方向拉开，避免近距离重复点撑起一条假直线。
+    if (inliers < std::max(2, cfg.ransac_min_inliers) || max_x - min_x < cfg.ransac_min_x_spread)
         return false;
     double ratio = static_cast<double>(inliers) / static_cast<double>(cones.size());
     return ratio >= cfg.ransac_min_inlier_ratio;
@@ -354,7 +367,9 @@ inline LineParams RansacFitCore(std::span<const P> cones, const LineDetectorConf
 }
 
 inline LineParams ApplyTemporalFilterCore(const LineParams& current, LineParams& prev, bool& has_prev, int& prev_age,
-                                          const LineDetectorConfig& cfg) {
+                                          const LineDetectorConfig& cfg, bool* held = nullptr) {
+    if (held != nullptr)
+        *held = false;
     if (!cfg.enable_temporal_filter) {
         if (current.valid) {
             prev = current;
@@ -368,6 +383,8 @@ inline LineParams ApplyTemporalFilterCore(const LineParams& current, LineParams&
         // 在放弃前继续使用之前的拟合结果几帧
         if (has_prev && prev_age < cfg.prev_max_age_frames) {
             ++prev_age;
+            if (held != nullptr)
+                *held = true;
             return prev;
         }
         has_prev = false;
@@ -402,6 +419,8 @@ inline LineParams ApplyTemporalFilterCore(const LineParams& current, LineParams&
     if (dslope > jump_threshold || dintercept > intercept_jump) {
         if (prev_age < cfg.prev_max_age_frames) {
             ++prev_age;
+            if (held != nullptr)
+                *held = true;
             return prev;
         }
         // 连续拒绝次数过多：直接接受新值，避免陷入停滞

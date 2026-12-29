@@ -49,3 +49,5 @@
 
     # 仅新计算出的轨迹刷新此时间；历史轨迹绝不无限续命
     max_path_reuse_age_sec: 0.5
+    state_timeout: 0.3
+    max_future_skew: 0.1

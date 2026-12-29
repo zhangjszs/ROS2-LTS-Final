@@ -19,15 +19,19 @@ class StraightLinePlannerNode {
     void OnConeMapMessage(const common_msgs::msg::HuatMap::ConstSharedPtr& msg);
     void OnCarStateMessage(const common_msgs::msg::HuatCarstate::ConstSharedPtr& msg);
     void PublishEmptyPathLimits();
-    bool CanReuseLastPath() const;
+    void PublishReusedPath();
+    bool StoreValidPath(const common_msgs::msg::HuatPathLimits& path, const rclcpp::Time& observation_stamp,
+                        const rclcpp::Time& arrival_stamp);
+    bool CanReuseLastPath(const rclcpp::Time& now) const;
     geometry_msgs::msg::Point MakePoint(double x, double y, double z);
     bool IsBoundaryPlausible(const DetectedBoundaries& b) const;
     void BuildPathLimits(const DetectedBoundaries& boundaries, const std::vector<common_msgs::msg::HuatCone>& cones,
-                         double lookahead, common_msgs::msg::HuatPathLimits& out);
+                         double lookahead, const rclcpp::Time& observation_stamp,
+                         common_msgs::msg::HuatPathLimits& out);
     void TrimConeAccumulator(const rclcpp::Time& now);
-    bool HandleDegradedBoundaries(const DetectedBoundaries& boundaries,
-                                  const std::vector<common_msgs::msg::HuatCone>& cones);
-    std::vector<common_msgs::msg::HuatCone> AccumulatedConesInBaseLink() const;
+    void ProjectCone(common_msgs::msg::HuatCone& cone) const;
+    bool StateFresh(const rclcpp::Time& now) const;
+    bool MapStampAcceptable(const rclcpp::Time& stamp, const rclcpp::Time& now) const;
 
     rclcpp::Node::SharedPtr node_;
     rclcpp::Subscription<common_msgs::msg::HuatMap>::SharedPtr cone_map_sub_;
@@ -35,10 +39,18 @@ class StraightLinePlannerNode {
     rclcpp::Publisher<common_msgs::msg::HuatPathLimits>::SharedPtr path_limits_pub_;
 
     std::unique_ptr<LineDetector> line_detector_;
-    common_msgs::msg::HuatPathLimits last_valid_path_limits_;
-    bool has_last_valid_;
-    rclcpp::Time last_fresh_path_time_;
+    std::vector<geometry_msgs::msg::Point> last_path_global_;
+    bool has_last_valid_ = false;
+    rclcpp::Time last_observation_stamp_;
+    rclcpp::Time last_arrival_stamp_;
+    rclcpp::Time last_map_stamp_;
+    rclcpp::Time last_state_stamp_;
+    rclcpp::Time last_state_arrival_;
+    bool has_map_stamp_ = false;
+    bool has_state_stamp_ = false;
     double max_path_reuse_age_sec_ = 0.5;
+    double state_timeout_sec_ = 0.3;
+    double max_future_skew_sec_ = 0.1;
 
     int road_type_;
     std::string input_topic_;

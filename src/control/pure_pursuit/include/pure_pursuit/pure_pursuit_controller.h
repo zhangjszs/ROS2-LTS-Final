@@ -80,6 +80,10 @@ class PurePursuitController {
     rclcpp::Time last_path_time_;
     rclcpp::Time last_path_time_prev_;
     rclcpp::Time last_state_time_;
+    rclcpp::Time last_path_stamp_;
+    rclcpp::Time last_state_stamp_;
+    bool has_path_stamp_ = false;
+    bool has_state_stamp_ = false;
     double current_speed_ = 0.0;
     pp_core::ThrottleController throttle_ctrl_;  // #22：持有积分/抗饱和状态，替代散落的 sum_error_/long_current_
     std::vector<double> refx_;
