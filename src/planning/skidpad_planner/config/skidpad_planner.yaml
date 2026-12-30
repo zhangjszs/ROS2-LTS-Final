@@ -29,6 +29,9 @@
 
     # 回退
     max_empty_messages_before_warn: 5
+    path_reuse_timeout: 0.5
+    state_timeout: 0.3
+    max_future_skew: 0.1
 
     # 历史轨迹复用绝对年龄上限（秒），超期发布空轨迹以触发停车
     max_path_reuse_age_sec: 0.5

@@ -222,6 +222,10 @@ add_core_test(test_corridor_core
 add_core_test(test_corridor_model
     SOURCES "${REPO_ROOT}/src/planning/skidpad_planner/test/test_corridor_model.cpp")
 
+# 当前 ROS1 八字限时复用与本帧观测（纯 std，header-only）
+add_core_test(test_skidpad_path_reuse
+    SOURCES "${REPO_ROOT}/src/planning/skidpad_planner/test/test_path_reuse.cpp")
+
 # #62：straight_line_planner 直线拟合核（纯 std，header-only）——Hough / RANSAC / LSQ / 时序滤波
 add_core_test(test_line_fit_core
     SOURCES

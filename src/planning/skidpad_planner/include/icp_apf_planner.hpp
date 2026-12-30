@@ -37,6 +37,8 @@ class IcpApfPlanner {
                                       const std::vector<Point2D>& prev_path, double icp_rmse_limit = 0.5,
                                       const CorridorModel* trusted_model = nullptr,
                                       CorridorModel* fresh_trusted_model = nullptr, const LobePrior* prior = nullptr);
+    // 与当前 ROS1 一致：只有本帧真正求出中心线才算成功。缺侧时返回的旧路径不算新解。
+    bool last_generation_succeeded() const { return last_generation_succeeded_; }
 
     void ClusterCones(const std::vector<common_msgs::msg::HuatCone>& cones,
                       std::vector<common_msgs::msg::HuatCone>& left, std::vector<common_msgs::msg::HuatCone>& right);
@@ -79,6 +81,13 @@ class IcpApfPlanner {
     int apf_max_iter_;
     double apf_step_limit_;
     double icp_max_match_dist_;
+    bool last_generation_succeeded_ = false;
+
+    std::vector<Point2D> ComputeCenterline(const std::vector<common_msgs::msg::HuatCone>& left,
+                                           const std::vector<common_msgs::msg::HuatCone>& right);
+    // 当前 ROS1 的左右圆平均中线。走廊核不走这条路径。
+    std::vector<Point2D> ComputeCircleCenterline(const std::vector<common_msgs::msg::HuatCone>& left,
+                                                 const std::vector<common_msgs::msg::HuatCone>& right);
 };
 
 }  // namespace skidpad

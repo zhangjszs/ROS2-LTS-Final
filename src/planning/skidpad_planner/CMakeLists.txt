@@ -55,6 +55,9 @@ if(BUILD_TESTING)
 
   # #95：走廊瓣模型核（同心双壁 / 相位感知消歧 / 弧切向一致）——纯 std
   ament_add_gtest(test_corridor_model test/test_corridor_model.cpp)
+
+  # 当前 ROS1 的限时复用和本帧观测判定
+  ament_add_gtest(test_path_reuse test/test_path_reuse.cpp)
 endif()
 
 ament_package()

@@ -13,6 +13,88 @@
 
 namespace {
 
+// 与当前 ROS1 FitCircleTaubin 同一套矩阵和特征值选择，避免走廊核的拟合差异改变空路径计数。
+skidpad::Circle2D FitCircleTaubinRos1(const std::vector<skidpad::Point2D>& cones) {
+    skidpad::Circle2D result;
+    const int n = static_cast<int>(cones.size());
+    if (n < 3) {
+        return result;
+    }
+    double mean_x = 0.0;
+    double mean_y = 0.0;
+    for (const auto& cone : cones) {
+        if (!std::isfinite(cone.x) || !std::isfinite(cone.y)) {
+            return result;
+        }
+        mean_x += cone.x;
+        mean_y += cone.y;
+    }
+    mean_x /= n;
+    mean_y /= n;
+
+    double Mxx = 0.0, Myy = 0.0, Mxy = 0.0, Mxz = 0.0, Myz = 0.0, Mzz = 0.0;
+    for (const auto& cone : cones) {
+        const double u = cone.x - mean_x;
+        const double v = cone.y - mean_y;
+        const double z = u * u + v * v;
+        Mxx += u * u;
+        Myy += v * v;
+        Mxy += u * v;
+        Mxz += u * z;
+        Myz += v * z;
+        Mzz += z * z;
+    }
+    Mxx /= n;
+    Myy /= n;
+    Mxy /= n;
+    Mxz /= n;
+    Myz /= n;
+    Mzz /= n;
+    const double Mz = Mxx + Myy;
+    if (Mz < 1e-10 || Mxx * Myy - Mxy * Mxy <= 1e-10 * Mz * Mz) {
+        return result;
+    }
+
+    Eigen::Matrix3d A;
+    A << (Mzz - Mz * Mz) / (4.0 * Mz), Mxz / (4.0 * Mz), Myz / (4.0 * Mz), Mxz, Mxx, Mxy, Myz, Mxy, Myy;
+    Eigen::EigenSolver<Eigen::Matrix3d> solver(A);
+    if (solver.info() != Eigen::Success) {
+        return result;
+    }
+    double min_eval = std::numeric_limits<double>::max();
+    Eigen::Vector3d min_evec = Eigen::Vector3d::Zero();
+    for (int i = 0; i < 3; ++i) {
+        if (std::abs(solver.eigenvalues()[i].imag()) > 1e-8) {
+            continue;
+        }
+        const double eval = std::abs(solver.eigenvalues()[i].real());
+        if (eval < min_eval) {
+            min_eval = eval;
+            min_evec = solver.eigenvectors().col(i).real();
+        }
+    }
+    if (min_eval == std::numeric_limits<double>::max()) {
+        return result;
+    }
+    const double a_coef = min_evec(0);
+    if (std::abs(a_coef) < 1e-10) {
+        return result;
+    }
+    const double cx_c = -min_evec(1) / (2.0 * a_coef);
+    const double cy_c = -min_evec(2) / (2.0 * a_coef);
+    const double r_sq = cx_c * cx_c + cy_c * cy_c + Mz;
+    const double center_x = cx_c + mean_x;
+    const double center_y = cy_c + mean_y;
+    if (!std::isfinite(r_sq) || r_sq <= 0.0 || !std::isfinite(center_x) || !std::isfinite(center_y)) {
+        return result;
+    }
+    result.cx = center_x;
+    result.cy = center_y;
+    result.r = std::sqrt(r_sq);
+    result.valid = true;
+    return result;
+}
+
 /**
  * @brief 使用 KD-tree 查找 src 中每个点在 tgt 中的最近邻（O(|src| log |tgt|)）。
  * 仅保留距离 ≤ max_dist_sq 的配对。
@@ -307,11 +389,96 @@ std::vector<Point2D> IcpApfPlanner::AlignPath(const std::vector<Point2D>& center
     return centerline;
 }
 
+std::vector<Point2D> IcpApfPlanner::ComputeCenterline(const std::vector<common_msgs::msg::HuatCone>& left,
+                                                      const std::vector<common_msgs::msg::HuatCone>& right) {
+    std::vector<Point2D> left_pts;
+    std::vector<Point2D> right_pts;
+    left_pts.reserve(left.size());
+    right_pts.reserve(right.size());
+    for (const auto& cone : left) {
+        left_pts.emplace_back(cone.position_base_link.x, cone.position_base_link.y);
+    }
+    for (const auto& cone : right) {
+        right_pts.emplace_back(cone.position_base_link.x, cone.position_base_link.y);
+    }
+    const CenterlineParams params{
+        .max_pair_dist = 6.0,
+        .path_spacing = path_spacing_,
+        .path_lookahead = path_lookahead_,
+    };
+    return ComputeCenterlineCore(left_pts, right_pts, params);
+}
+
+std::vector<Point2D> IcpApfPlanner::ComputeCircleCenterline(const std::vector<common_msgs::msg::HuatCone>& left,
+                                                            const std::vector<common_msgs::msg::HuatCone>& right) {
+    // 对齐当前 ROS1：左右圆有效时取平均圆心和平均半径，再从自车方位沿弧采样。
+    constexpr double kDefaultHalfTrackWidth = 1.5;
+    constexpr double kMinRadius = 3.0;
+    constexpr double kMaxRadius = 25.0;
+    auto to_points = [](const std::vector<common_msgs::msg::HuatCone>& cones) {
+        std::vector<Point2D> points;
+        points.reserve(cones.size());
+        for (const auto& cone : cones) {
+            points.emplace_back(cone.position_base_link.x, cone.position_base_link.y);
+        }
+        return points;
+    };
+    const Circle2D lc = FitCircleTaubinRos1(to_points(left));
+    const Circle2D rc = FitCircleTaubinRos1(to_points(right));
+
+    Circle2D center_circle;
+    if (lc.valid && rc.valid) {
+        center_circle.cx = (lc.cx + rc.cx) * 0.5;
+        center_circle.cy = (lc.cy + rc.cy) * 0.5;
+        center_circle.r = (lc.r + rc.r) * 0.5;
+        center_circle.valid = true;
+    } else if (lc.valid) {
+        center_circle.cx = lc.cx;
+        center_circle.cy = lc.cy;
+        center_circle.r = std::max(lc.r - kDefaultHalfTrackWidth, lc.r * 0.5);
+        center_circle.valid = true;
+    } else if (rc.valid) {
+        center_circle.cx = rc.cx;
+        center_circle.cy = rc.cy;
+        center_circle.r = std::max(rc.r - kDefaultHalfTrackWidth, rc.r * 0.5);
+        center_circle.valid = true;
+    }
+    if (!center_circle.valid || center_circle.r < kMinRadius || center_circle.r > kMaxRadius) {
+        return {};
+    }
+    if (!(path_spacing_ > 0.0) || !(path_lookahead_ > 0.0) || !std::isfinite(path_lookahead_ / path_spacing_)) {
+        return {};
+    }
+
+    const double start_angle = std::atan2(-center_circle.cy, -center_circle.cx);
+    const double arc_step = path_spacing_ / center_circle.r;
+    auto first_x = [&](double dir) {
+        const double angle = start_angle + dir * arc_step;
+        return center_circle.cx + center_circle.r * std::cos(angle);
+    };
+    const double dir = (first_x(1.0) >= first_x(-1.0)) ? 1.0 : -1.0;
+    const int num_steps = static_cast<int>(path_lookahead_ / path_spacing_) + 1;
+    std::vector<Point2D> path;
+    path.reserve(static_cast<std::size_t>(num_steps));
+    for (int i = 1; i <= num_steps; ++i) {
+        const double angle = start_angle + dir * arc_step * static_cast<double>(i);
+        path.emplace_back(center_circle.cx + center_circle.r * std::cos(angle),
+                          center_circle.cy + center_circle.r * std::sin(angle));
+    }
+    return path;
+}
+
 std::vector<Point2D> IcpApfPlanner::GeneratePath(const std::vector<common_msgs::msg::HuatCone>& cones,
                                                  const std::vector<Point2D>& prev_path, double icp_rmse_limit,
                                                  const CorridorModel* trusted_model, CorridorModel* fresh_trusted_model,
                                                  const LobePrior* prior) {
     static rclcpp::Clock throttle_clock(RCL_SYSTEM_TIME);
+    (void)trusted_model;
+    (void)prior;
+    if (fresh_trusted_model != nullptr) {
+        *fresh_trusted_model = CorridorModel{};
+    }
+    last_generation_succeeded_ = false;
     std::vector<common_msgs::msg::HuatCone> left, right;
     ClusterCones(cones, left, right);
 
@@ -321,41 +488,43 @@ std::vector<Point2D> IcpApfPlanner::GeneratePath(const std::vector<common_msgs::
         return prev_path;
     }
 
-    // #95：走廊中线路径（相位感知单圆 → 中点法回退 → 锚到自车并等距重采样）。
-    // 关键语义：左右两组锥桶在八字切点附近属于**不同的瓣**，绝不允许把两个圆
-    // 平均成一个（那会生成以自车为圆心的虚假同心圆，路径整体离车身 ~9 m，
-    // 触发 Pure Pursuit「Crosstrack 10.03m > 6.00m, refusing goal」硬刹车）。
-    //
-    // #101：trusted_model 是**上一帧已验证的走廊模型**（持久走廊状态）——
-    // 本帧壁证据变差（模型半径塌缩 → 弧只剩 9~15 点 → PP 刹车）时，用它从
-    // 当前位姿重新生成弧。
-    const CorridorPathResult corridor = ComputeCorridorPath(left, right, prev_path, trusted_model, prior);
-    std::vector<Point2D> centerline = corridor.path;
+    const bool use_circle = (left.size() >= 3 || right.size() >= 3);
+    std::vector<Point2D> centerline;
+    if (use_circle) {
+        centerline = ComputeCircleCenterline(left, right);
+    }
     if (centerline.empty()) {
+        if (use_circle) {
+            RCLCPP_WARN_THROTTLE(rclcpp::get_logger("skidpad_planner"), throttle_clock, 1000,
+                                 "[skidpad_planner] Circle fit failed/invalid, falling back to midpoint method");
+        }
+        centerline = ComputeCenterline(left, right);
+    }
+    if (centerline.size() < 3) {
         RCLCPP_WARN_THROTTLE(rclcpp::get_logger("skidpad_planner"), throttle_clock, 1000,
-                             "[skidpad_planner] Failed to compute centerline");
+                             "[skidpad_planner] Only %zu centerline points; path reuse must be time-bounded",
+                             centerline.size());
         return prev_path;
     }
 
     RCLCPP_INFO(rclcpp::get_logger("skidpad_planner"),
                 "[skidpad_planner] Cones: total=%zu, left=%zu, right=%zu, centerline_pts=%zu (method=%s)", cones.size(),
-                left.size(), right.size(), centerline.size(),
-                corridor.used_model ? (corridor.used_trusted_model ? "trusted_model" : "model")
-                                    : (corridor.used_circle ? "circle" : "midpoint"));
+                left.size(), right.size(), centerline.size(), use_circle ? "circle" : "midpoint");
 
-    // #101：拿到**新的**可信模型 → 交给调用方更新持久状态。
-    // 沿用旧模型时不回写（否则会把退化模型固化下来）。
-    if (fresh_trusted_model != nullptr && corridor.used_model && !corridor.used_trusted_model) {
-        *fresh_trusted_model = corridor.model;
+    const std::vector<Point2D> path =
+        ApplyApfCorrection(AlignPath(centerline, prev_path, icp_rmse_limit), centerline, left, right);
+    if (path.empty()) {
+        return {};
     }
-
-    // #101：沿用上一帧已验证路径时**不再做 ICP 对齐与 APF 修正**——
-    //   APF 的吸引力会把路径拉向（可能不可信的）模型中线，且逐帧累积会把
-    //   路径推离走廊；ICP 对齐在模型退化时也会给出米级跳变。
-    if (corridor.used_prev_path) {
-        return corridor.path;
+    for (const Point2D& point : path) {
+        if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
+            RCLCPP_WARN_THROTTLE(rclcpp::get_logger("skidpad_planner"), throttle_clock, 1000,
+                                 "[skidpad_planner] Non-finite path rejected");
+            return {};
+        }
     }
-    return ApplyApfCorrection(AlignPath(centerline, prev_path, icp_rmse_limit), centerline, left, right);
+    last_generation_succeeded_ = true;
+    return path;
 }
 
 }  // namespace skidpad
