@@ -37,7 +37,9 @@ PurePursuitController::PurePursuitController(rclcpp::Node::SharedPtr node)
       // 声明顺序保证 actuator_calib_ 先于 input_guard_ 初始化，守卫层直接拿到已 clamp 的字节。
       actuator_calib_(makeActuatorCalibration(params_)),
       input_guard_(params_.safety.state_timeout, params_.safety.path_timeout, actuator_calib_.emergencyBrakeRaw(),
-                   actuator_calib_.softBrakeRaw()) {
+                   actuator_calib_.softBrakeRaw()),
+      path_freshness_(params_.safety.path_timeout, params_.safety.max_future_skew),
+      state_freshness_(params_.safety.state_timeout, params_.safety.max_future_skew) {
     RCLCPP_INFO(node_->get_logger(), "[pure_pursuit] actuator calibration=%s (emergency_brake=%u, soft_brake=%u)",
                 actuator_calib_.calibration_version.c_str(), static_cast<unsigned>(actuator_calib_.emergencyBrakeRaw()),
                 static_cast<unsigned>(actuator_calib_.softBrakeRaw()));
@@ -106,100 +108,77 @@ void PurePursuitController::DiagnoseHealth(diagnostic_updater::DiagnosticStatusW
     stat.add("Stop requested", stop_requested_);
 }
 
-void PurePursuitController::OnPathLimitsMessage(const common_msgs::msg::HuatPathLimits::ConstSharedPtr& msgs) {
-    if (not this->localTfValid_) {
-        RCLCPP_WARN(node_->get_logger(), "[pure_pursuit] Vehicle state not received");
+void PurePursuitController::CheckClock(const rclcpp::Time& now) {
+    if (!clock_.rewound(now)) {
         return;
     }
-    const rclcpp::Time now = node_->now();
-    const rclcpp::Time stamp(msgs->header.stamp);
-    double stamp_age = (now - stamp).seconds();
-    const bool stamp_usable = stamp.nanoseconds() != 0 && stamp_age <= params_.safety.path_timeout && stamp_age >= -0.1;
-    const bool duplicate_reuse = has_path_stamp_ && stamp == last_path_stamp_ && !msgs->replan &&
-                                 pp_math::isBaseLinkFrame(msgs->header.frame_id) && !refx_.empty();
-    const bool stamp_advances = !has_path_stamp_ || stamp > last_path_stamp_;
-    if (!stamp_usable || (!stamp_advances && !duplicate_reuse)) {
-        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
-                             "[pure_pursuit] Rejecting path stamp age=%.3f replan=%d", stamp_age, msgs->replan ? 1 : 0);
-        return;
-    }
-    if (msgs->path.empty()) {
-        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
-                             "[pure_pursuit] Received empty path, clearing reference");
-        refx_.clear();
-        refy_.clear();
-        ref_speeds_.clear();
-        has_explicit_speeds_ = false;
-        last_goal_idx_ = -1;
-        last_path_stamp_ = stamp;
-        has_path_stamp_ = true;
-        return;
-    }
-    bool geometry_ok = msgs->path.size() >= 2 && common_msgs::contract::isFrameSupported(msgs->header.frame_id);
-    if (geometry_ok) {
-        for (const auto& point : msgs->path) {
-            if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
-                geometry_ok = false;
-                break;
-            }
-        }
-    }
-    if (!geometry_ok) {
-        RCLCPP_WARN(node_->get_logger(), "[pure_pursuit] Invalid path rejected; clearing active reference");
-        refx_.clear();
-        refy_.clear();
-        ref_speeds_.clear();
-        has_received_path_ = false;
-        has_explicit_speeds_ = false;
-        last_goal_idx_ = -1;
-        return;
-    }
-    path_in_base_link_ = pp_math::isBaseLinkFrame(msgs->header.frame_id);
-    has_received_path_ = true;
-    if (!duplicate_reuse) {
-        last_path_stamp_ = stamp;
-        has_path_stamp_ = true;
-    }
+    state_freshness_.reset();
+    path_freshness_.reset();
     refx_.clear();
     refy_.clear();
     ref_speeds_.clear();
-    refx_.reserve(msgs->path.size());
-    refy_.reserve(msgs->path.size());
-    ref_speeds_.reserve(msgs->target_speeds.size());
+    has_explicit_speeds_ = false;
+    last_goal_idx_ = -1;
+    last_latency_ = -1.0;
+    RCLCPP_WARN(node_->get_logger(), "[pure_pursuit] ROS clock moved backwards; waiting for fresh inputs");
+}
+
+void PurePursuitController::OnPathLimitsMessage(const common_msgs::msg::HuatPathLimits::ConstSharedPtr& msgs) {
+    const rclcpp::Time now = node_->now();
+    CheckClock(now);
+    if (now.nanoseconds() == 0) {
+        return;
+    }
+    const rclcpp::Time stamp(msgs->header.stamp);
+    if (msgs->path.empty()) {
+        if (path_freshness_.acceptEmpty(stamp, now)) {
+            RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+                                 "[pure_pursuit] Received empty path, clearing reference");
+            refx_.clear();
+            refy_.clear();
+            ref_speeds_.clear();
+            has_explicit_speeds_ = false;
+            last_goal_idx_ = -1;
+        }
+        return;
+    }
+    const auto rejection = path_freshness_.validate(stamp, now);
+    const bool in_base_link = pp_math::isBaseLinkFrame(msgs->header.frame_id);
+    const bool reprojected = !msgs->replan && in_base_link && path_in_base_link_ && !refx_.empty() &&
+                             rejection == common_msgs::FreshnessRejection::DUPLICATE;
+    if (rejection != common_msgs::FreshnessRejection::NONE && !reprojected) {
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+                             "[pure_pursuit] Rejecting path: %s (stamp=%.3f now=%.3f)",
+                             common_msgs::FreshnessRejectionReason(rejection), stamp.seconds(), now.seconds());
+        return;
+    }
+    if (!common_msgs::HasFinitePath(msgs->path)) {
+        return;
+    }
+    if (!reprojected) {
+        path_freshness_.acceptValid(stamp, now);
+    }
+    path_in_base_link_ = in_base_link;
+    refx_.clear();
+    refy_.clear();
+    ref_speeds_.clear();
     last_goal_idx_ = -1;
     for (const auto& pt : msgs->path) {
         refx_.push_back(pt.x);
         refy_.push_back(pt.y);
     }
-    // #29：速度权威收敛——显式剖面有效时油门目标走 profiler，参数表仅作降级回退。
     has_explicit_speeds_ =
         common_msgs::contract::targetSpeedsEffective(std::span<const double>{msgs->target_speeds}, msgs->path.size());
-    for (double s : msgs->target_speeds) {
-        ref_speeds_.push_back(s);
+    for (double speed : msgs->target_speeds) {
+        ref_speeds_.push_back(speed);
     }
     path_mode_++;
-    RCLCPP_DEBUG(node_->get_logger(), "[pure_pursuit] Received path with %zu points", msgs->path.size());
 
-    last_path_time_ = now;
-    stamp_age = (now - msgs->header.stamp).seconds();
-    // issue #12：回放识别由显式参数控制；<0 为严格模式（取消 10s 猜测，一律按真实延迟判定）
-    const double replay_gap = params_.safety.path_replay_stamp_gap_sec;
-    if (replay_gap >= 0.0 && stamp_age > replay_gap) {
-        if (last_path_time_prev_.nanoseconds() / 1e9 > 0) {
-            last_latency_ = (now - last_path_time_prev_).seconds();
-        }
-        last_path_time_prev_ = now;
-        RCLCPP_DEBUG(node_->get_logger(), "[pure_pursuit] Pipeline interval: %.1f ms (rosbag mode)",
-                     last_latency_ * 1000);
-    } else {
-        last_latency_ = stamp_age;
-        last_path_time_prev_ = now;
-        if (last_latency_ > 0.1) {
-            RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
-                                 "[pure_pursuit] High latency: %.0f ms (threshold: 100 ms)", last_latency_ * 1000);
-        } else {
-            RCLCPP_DEBUG(node_->get_logger(), "[pure_pursuit] Latency: %.1f ms", last_latency_ * 1000);
-        }
+    const double stamp_age = (now - stamp).seconds();
+    last_latency_ = stamp_age;
+    if (last_latency_ > 0.1) {
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
+                             "[pure_pursuit] High latency: %.0f ms (threshold: 100 ms)", last_latency_ * 1000);
     }
 
     std_msgs::msg::Float64MultiArray arr;
@@ -208,17 +187,19 @@ void PurePursuitController::OnPathLimitsMessage(const common_msgs::msg::HuatPath
 }
 
 void PurePursuitController::OnCarStateMessage(const common_msgs::msg::HuatCarstate::ConstSharedPtr& msgs) {
-    // issue #12：在接收活性（last_state_time_）之外叠加来源年龄验证；超龄/异常未来时间不刷新看门狗，
-    // 由既有 input_guard 超时路径触发 braking。默认 -1 禁用（设备时钟未标定前不臆判）
-    const double age_tol = params_.safety.state_source_age_tolerance_sec;
-    if (age_tol >= 0.0) {
-        const double source_age = (node_->now() - msgs->header.stamp).seconds();
-        if (source_age > age_tol || source_age < -age_tol) {
-            RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
-                                 "[pure_pursuit] Stale/invalid vehicle_state (source age %.3fs, tol %.3fs), ignored",
-                                 source_age, age_tol);
-            return;
-        }
+    const rclcpp::Time now = node_->now();
+    CheckClock(now);
+    if (now.nanoseconds() == 0 || !std::isfinite(msgs->v) || !std::isfinite(msgs->car_state.x) ||
+        !std::isfinite(msgs->car_state.y) || !std::isfinite(msgs->car_state.theta)) {
+        return;
+    }
+    common_msgs::FreshnessRejection rejection;
+    const rclcpp::Time stamp(msgs->header.stamp);
+    if (!state_freshness_.accept(stamp, now, &rejection)) {
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+                             "[pure_pursuit] Rejecting vehicle state: %s (stamp=%.3f now=%.3f)",
+                             common_msgs::FreshnessRejectionReason(rejection), stamp.seconds(), now.seconds());
+        return;
     }
     geometry_msgs::msg::Pose pose;
     pose.position.x = msgs->car_state.x;
@@ -229,24 +210,10 @@ void PurePursuitController::OnCarStateMessage(const common_msgs::msg::HuatCarsta
     pose.orientation = tf2::toMsg(qAux);
     tf2::fromMsg(pose, this->localTf_);
     this->localTf_ = this->localTf_.inverse();
-    this->localTfValid_ = true;
 
-    const rclcpp::Time state_stamp(msgs->header.stamp);
-    const double state_age = (node_->now() - state_stamp).seconds();
-    if (state_stamp.nanoseconds() == 0 || state_age > params_.safety.state_timeout || state_age < -0.1 ||
-        (has_state_stamp_ && state_stamp <= last_state_stamp_)) {
-        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
-                             "[pure_pursuit] Rejecting vehicle state stamp age=%.3f", state_age);
-        return;
-    }
     current_x_ = msgs->car_state.x;
     current_y_ = msgs->car_state.y;
     current_speed_ = msgs->v;
-    last_state_time_ = node_->now();
-    last_state_stamp_ = state_stamp;
-    has_state_stamp_ = true;
-    has_received_state_ = true;
-    RCLCPP_DEBUG(node_->get_logger(), "[pure_pursuit] Current position: x=%f y=%f", current_x_, current_y_);
 }
 
 void PurePursuitController::OnStopMessage(const common_msgs::msg::HuatStop::ConstSharedPtr& msgs) {
@@ -305,9 +272,13 @@ int PurePursuitController::GetLookaheadIndices(int current_idx, double lookahead
 
 void PurePursuitController::ComputeControlCommand(common_msgs::msg::HuatControlCommand& cmd,
                                                   common_msgs::msg::HuatVehicleCmd& finall_cmd) {
-    rclcpp::Time now = node_->now();
-    GuardResult guard = input_guard_.check(now, last_state_time_, last_path_time_, refx_, stop_requested_,
-                                           has_received_state_, has_received_path_);
+    const rclcpp::Time now = node_->now();
+    CheckClock(now);
+    const rclcpp::Time state_reference = std::min(state_freshness_.lastSource(), state_freshness_.lastArrival());
+    const auto& last_valid_path = path_freshness_.lastValid();
+    const rclcpp::Time path_reference = std::min(last_valid_path.lastSource(), last_valid_path.lastArrival());
+    GuardResult guard = input_guard_.check(now, state_reference, path_reference, refx_, stop_requested_,
+                                           state_freshness_.hasAccepted(), last_valid_path.hasAccepted());
     if (guard.decision != GuardDecision::PROCEED) {
         RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000, "[pure_pursuit] %s, braking",
                              guard.reason);

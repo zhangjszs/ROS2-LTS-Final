@@ -257,6 +257,7 @@ add_core_test(test_geodetic_core
 #                                 覆盖，#59；本文件因 ROS 侧适配层测试保留排除）
 #   test_line_detector           → line_detector.hpp include common_msgs/msg/huat_cone.hpp
 #                                 （测试文件自己只 include 该头，没直接碰 rclcpp）
+#   straight_line_planner/test_path_reuse → path_reuse.hpp 使用 rclcpp::Time
 #   test_pure_pursuit           → 节点级测试，依赖 rclcpp
 # 它们仍由 colcon 侧 `colcon test` 跑（普通构建，无 sanitizer）；要在 sanitizer 下跑
 # 需要先做 #22 风格的 core/ROS 拆分，那不在本 issue 范围。

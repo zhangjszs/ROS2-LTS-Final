@@ -46,6 +46,8 @@ if(BUILD_TESTING)
   ament_add_gtest(test_cone_boundary test/test_cone_boundary.cpp)
   # #62：直线拟合核纯 std core（line_fit_core.hpp）测试，双轨注册
   ament_add_gtest(test_line_fit_core test/test_line_fit_core.cpp)
+  ament_add_gtest(test_path_reuse test/test_path_reuse.cpp)
+  target_link_libraries(test_path_reuse common_msgs::common_msgs rclcpp::rclcpp)
 endif()
 
 ament_package()

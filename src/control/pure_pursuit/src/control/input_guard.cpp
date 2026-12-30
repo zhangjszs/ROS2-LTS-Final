@@ -1,11 +1,11 @@
 #include "pure_pursuit/input_guard.h"
 
+#include "message_freshness.hpp"
+
 InputGuard::InputGuard(double state_timeout, double path_timeout, std::uint8_t hard_brake_raw,
                        std::uint8_t soft_brake_raw)
     : state_timeout_(state_timeout),
       path_timeout_(path_timeout),
-      state_lease_(common_msgs::vehicle::LeaseConfig{state_timeout, 0.0}),
-      path_lease_(common_msgs::vehicle::LeaseConfig{path_timeout, 0.0}),
       hard_brake_raw_(hard_brake_raw),
       soft_brake_raw_(soft_brake_raw) {}
 
@@ -22,31 +22,26 @@ GuardResult InputGuard::check(const rclcpp::Time& now, const rclcpp::Time& last_
     if (stop_requested) {
         return {GuardDecision::HARD_BRAKE, hard_brake_raw_, "Emergency stop signal active"};
     }
-    // #30：到达活性走租约（Absent=没来过，Stale=来过但超时，FromFuture=未来戳超容限；
-    // 与台账矩阵第 3 行一致：超龄/未来戳一律拒收，不刷新行驶许可）。
-    using common_msgs::vehicle::Freshness;
-    if (has_received_state) {
-        state_lease_.observe(last_state_time.seconds());
+    if (!has_received_state) {
+        return {GuardDecision::HARD_BRAKE, hard_brake_raw_, "No vehicle state received yet"};
     }
-    const Freshness state_fresh = state_lease_.check(now.seconds());
-    if (state_fresh != Freshness::kFresh) {
-        return {GuardDecision::HARD_BRAKE, hard_brake_raw_,
-                state_fresh == Freshness::kAbsent ? "No vehicle state received yet"
-                                                  : "Vehicle state timeout or future stamp"};
+    if (now < last_state_time) {
+        return {GuardDecision::HARD_BRAKE, hard_brake_raw_, "Vehicle state timestamp is ahead of ROS time"};
     }
-    if (has_received_path) {
-        path_lease_.observe(last_path_time.seconds());
+    if (common_msgs::AgeSeconds(now, last_state_time) > state_timeout_) {
+        return {GuardDecision::HARD_BRAKE, hard_brake_raw_, "Vehicle state timeout"};
     }
-    const Freshness path_fresh = path_lease_.check(now.seconds());
-    if (path_fresh == Freshness::kAbsent) {
+    if (!has_received_path) {
         return {GuardDecision::SOFT_BRAKE, soft_brake_raw_, "No path received yet"};
     }
     if (path_empty) {
         return {GuardDecision::SOFT_BRAKE, soft_brake_raw_, "Path is empty"};
     }
-    if (path_fresh != Freshness::kFresh) {
-        // Stale 或未来戳：超龄/未来戳一律拒收（台账矩阵第 3 行）。
-        return {GuardDecision::SOFT_BRAKE, soft_brake_raw_, "Path timeout or future stamp"};
+    if (now < last_path_time) {
+        return {GuardDecision::SOFT_BRAKE, soft_brake_raw_, "Path timestamp is ahead of ROS time"};
+    }
+    if (common_msgs::AgeSeconds(now, last_path_time) > path_timeout_) {
+        return {GuardDecision::SOFT_BRAKE, soft_brake_raw_, "Path timeout"};
     }
     return {GuardDecision::PROCEED, 0, ""};
 }

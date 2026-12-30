@@ -32,8 +32,7 @@ PurePursuitParams::PurePursuitParams(rclcpp::Node::SharedPtr node) {
     // 安全配置 (C++20 指定初始化器)
     safety = Safety{.path_timeout = get("safety.path_timeout", 0.5),
                     .state_timeout = get("safety.state_timeout", 0.3),
-                    .state_source_age_tolerance_sec = get("safety.state_source_age_tolerance_sec", -1.0),
-                    .path_replay_stamp_gap_sec = get("safety.path_replay_stamp_gap_sec", 10.0)};
+                    .max_future_skew = get("safety.max_future_skew", 0.1)};
 
     // 纵向执行器标定（#15）：制动指令字节集中在此，不再由各模块自带协议字面量。
     actuator = Actuator{.max_accel = get("actuator.max_accel", 5.0),
@@ -59,10 +58,10 @@ PurePursuitParams::PurePursuitParams(rclcpp::Node::SharedPtr node) {
                                .pure_pursuit_gain = get("algorithm.steering.pure_pursuit_gain", 3.1),
                                .filter_threshold = get("algorithm.steering.filter_threshold", 0.2),
                                .filter_blend_ratio = get("algorithm.steering.filter_blend_ratio", 0.8),
-                               .mapping = {.units_per_degree = get("algorithm.steering.mapping.units_per_degree", 1.0),
-                                           .neutral = get("algorithm.steering.mapping.neutral", 90),
-                                           .min_raw = get("algorithm.steering.mapping.min_raw", 65),
-                                           .max_raw = get("algorithm.steering.mapping.max_raw", 115)}},
+                               .mapping = {.units_per_degree = get("algorithm.steering.mapping.units_per_degree", 3.73),
+                                           .neutral = get("algorithm.steering.mapping.neutral", 110),
+                                           .min_raw = get("algorithm.steering.mapping.min_raw", 0),
+                                           .max_raw = get("algorithm.steering.mapping.max_raw", 220)}},
                   .throttle = {.target_speed = get("algorithm.throttle.target_speed", 2.0),
                                .pid_kp = get("algorithm.throttle.pid_kp", 0.5),
                                .pid_ki = get("algorithm.throttle.pid_ki", 0.1),

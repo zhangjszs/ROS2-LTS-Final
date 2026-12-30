@@ -19,6 +19,7 @@
 #include "common_msgs/msg/huat_stop.hpp"
 #include "common_msgs/msg/huat_vehicle_cmd.hpp"
 #include "geometry_msgs/msg/point.hpp"
+#include "message_freshness.hpp"
 #include "pure_pursuit/input_guard.h"
 #include "pure_pursuit/pure_pursuit_params.h"
 #include "pure_pursuit/throttle_controller.h"  // #22：纵向油门控制律 core（纯 std）
@@ -38,6 +39,7 @@ class PurePursuitController {
     void OnStopMessage(const common_msgs::msg::HuatStop::ConstSharedPtr& msgs);
     void ComputeControlCommand(common_msgs::msg::HuatControlCommand& cmd, common_msgs::msg::HuatVehicleCmd& finall_cmd);
     void PublishShutdownBrake();
+    void CheckClock(const rclcpp::Time& now);
 
     double controlRate() const;
     double startupDelay() const;
@@ -68,22 +70,15 @@ class PurePursuitController {
     common_msgs::vehicle::ActuatorCalibration actuator_calib_;
     InputGuard input_guard_;
     Eigen::Affine3d localTf_;
-    bool localTfValid_ = false;
     double filtered_angle_ = 0;
     int path_mode_ = 0;
     int last_goal_idx_ = -1;
     bool stop_requested_ = false;
-    bool has_received_state_ = false;
-    bool has_received_path_ = false;
     bool path_in_base_link_ = false;
     double last_latency_ = -1.0;
-    rclcpp::Time last_path_time_;
-    rclcpp::Time last_path_time_prev_;
-    rclcpp::Time last_state_time_;
-    rclcpp::Time last_path_stamp_;
-    rclcpp::Time last_state_stamp_;
-    bool has_path_stamp_ = false;
-    bool has_state_stamp_ = false;
+    common_msgs::ClockEpoch clock_;
+    common_msgs::PathFreshness path_freshness_{0.5, 0.1};
+    common_msgs::MessageFreshness state_freshness_{0.3, 0.1};
     double current_speed_ = 0.0;
     pp_core::ThrottleController throttle_ctrl_;  // #22：持有积分/抗饱和状态，替代散落的 sum_error_/long_current_
     std::vector<double> refx_;

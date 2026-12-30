@@ -1,1 +1,10 @@
-"/**": {ros__parameters: {planner_timeout: 0.5, pathlimits_topic: "/planning/pathlimits", vehicle_state_topic: "/localization/vehicle_state", stop_topic: "/system/stop", stop_request_topic: "/planning/track/stop_request", reset_stop_topic: ""}}
+/**:
+  ros__parameters:
+    planner_timeout: 0.5
+    state_timeout: 0.3
+    max_future_skew: 0.1
+    pathlimits_topic: "/planning/pathlimits"
+    vehicle_state_topic: "/localization/vehicle_state"
+    stop_topic: "/system/stop"
+    stop_request_topic: "/planning/track/stop_request"
+    reset_stop_topic: ""

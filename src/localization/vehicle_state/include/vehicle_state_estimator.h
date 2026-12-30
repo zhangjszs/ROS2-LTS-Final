@@ -109,6 +109,4 @@ class VehicleStateEstimator {
     bool reject_duplicate_device_time_ = false;
     double last_device_week_ = -1.0;
     double last_device_sec_ = -1.0;
-    bool has_published_stamp_ = false;
-    rclcpp::Time last_published_stamp_{0, 0, RCL_ROS_TIME};
 };

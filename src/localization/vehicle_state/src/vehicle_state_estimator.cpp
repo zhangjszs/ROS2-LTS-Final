@@ -71,15 +71,7 @@ void VehicleStateEstimator::GeodeticToEnu(double lat, double lon, double h, doub
 }
 
 void VehicleStateEstimator::PublishState() {
-    // 仿真时钟在同一时刻可能连续发布。纯追踪会丢掉不前进的状态时间戳，
-    // 因此在时钟未前进时把发布时间推进 1 ns。接收租约仍按到达时间判断。
-    rclcpp::Time stamp = node_->now();
-    if (has_published_stamp_ && stamp <= last_published_stamp_) {
-        stamp = last_published_stamp_ + rclcpp::Duration(0, 1);
-    }
-    last_published_stamp_ = stamp;
-    has_published_stamp_ = true;
-    vehicle_state_msg_.header.stamp = stamp;
+    vehicle_state_msg_.header.stamp = node_->now();
     vehicle_state_msg_.header.frame_id = "map";
     state_pub_->publish(vehicle_state_msg_);
     BroadcastTF(vehicle_state_msg_.header.stamp, vehicle_state_msg_.car_state.x, vehicle_state_msg_.car_state.y,
