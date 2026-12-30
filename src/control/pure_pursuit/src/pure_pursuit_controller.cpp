@@ -400,9 +400,11 @@ int main(int argc, char** argv) {
     common_msgs::msg::HuatVehicleCmd a;
     rclcpp::executors::SingleThreadedExecutor executor;
     executor.add_node(node);
-    rclcpp::Rate rate(car.controlRate());
+    // ROS1 的 ros::Rate 在 use_sim_time 下跟随仿真时钟。默认的 rclcpp::Rate 走系统时钟，
+    // 回放时钟尚未开始时仍会按墙上时间发指令，启动阶段会多出硬刹。
+    rclcpp::Rate rate(car.controlRate(), node->get_clock());
     if (car.startupDelay() > 0.0) {
-        rclcpp::Rate(1.0 / car.startupDelay()).sleep();
+        rclcpp::Rate(1.0 / car.startupDelay(), node->get_clock()).sleep();
     }
     while (rclcpp::ok()) {
         executor.spin_some();
@@ -411,6 +413,6 @@ int main(int argc, char** argv) {
         rate.sleep();
     }
     car.PublishShutdownBrake();
-    rclcpp::Rate(20.0).sleep();
+    rclcpp::Rate(20.0, node->get_clock()).sleep();
     return 0;
 }

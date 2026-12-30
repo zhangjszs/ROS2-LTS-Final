@@ -79,7 +79,8 @@ class SafetyMonitor {
 
    private:
     void watchdogLoop(std::stop_token st) {
-        rclcpp::WallRate rate(50);
+        // 与 ROS1 的 ros::Rate 一样，检查周期跟随 ROS 时钟。
+        rclcpp::Rate rate(50.0, node_->get_clock());
         while (!st.stop_requested() && rclcpp::ok()) {
             {
                 std::scoped_lock lock(state_mutex_);
