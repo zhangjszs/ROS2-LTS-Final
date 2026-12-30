@@ -9,6 +9,7 @@
 | [INTERFACE_CONTRACT.md](INTERFACE_CONTRACT.md) | 契约话题单一权威：话题名 / QoS / 坐标系 / 单位 / 速度语义（与 `common_msgs::contract` 配套，改动须同步 `scripts/qos_contract_check.sh`） |
 | [CORE_ROS_BOUNDARY_ADR.md](CORE_ROS_BOUNDARY_ADR.md) | Core/ROS 边界架构决策：算法逻辑落纯 std Core（header-only、C++20），ROS 留在适配层；双轨测试（colcon 轨 + `tests/core_standalone/`） |
 | [MIGRATION_BASELINE.md](MIGRATION_BASELINE.md) | ROS1(LTS) → ROS2 功能与接口迁移覆盖清单（固定提交源码对照基线；受影响条目引用 `.agent/DECISIONS.md` 的 D-014/D-015/D-016 处置决策） |
+| [THREE_REPO_GUIDE.md](THREE_REPO_GUIDE.md) | 车队 ROS1、个人 ROS1 与本仓库的用途、构建、bag 转换回放和当前对齐状态 |
 | [MPC_TUNING_FREEZE.md](MPC_TUNING_FREEZE.md) | 调参冻结协议：调参集选参 → 冻结 → 比较集单次评估；判据变更须重声明 + 预注册（唯一入口 `scripts/tuning_driver.sh`） |
 | [TEST_PERF.md](TEST_PERF.md) | 测试与门禁性能台账：各门禁耗时、优化记录与实测数据 |
 

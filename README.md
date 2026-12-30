@@ -158,6 +158,7 @@ MPC 调参按[冻结协议](docs/MPC_TUNING_FREEZE.md)进行，统一通过 `bas
 ## 文档导航
 
 - [工程文档索引](docs/README.md)：全部技术文档入口。
+- [三个仓库说明](docs/THREE_REPO_GUIDE.md)：车队 ROS1、个人 ROS1 与本仓库的关系、bag 转换回放和对齐状态。
 - [接口契约](docs/INTERFACE_CONTRACT.md)：话题、QoS、坐标系、消息及执行器语义。
 - [迁移基线](docs/MIGRATION_BASELINE.md)：固定提交的 ROS 1 / ROS 2 对照与迁移范围；当前字段以契约和源码为准。
 - [构建优化](docs/BUILD_OPTIMIZATION.md) · [C++20 重构路线](docs/CPP20_REFACTORING_ROADMAP.md) · [测试与性能记录](docs/TEST_PERF.md)。
